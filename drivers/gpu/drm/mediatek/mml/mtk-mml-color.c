@@ -177,6 +177,7 @@
 
 #define COLOR_WAIT_TIMEOUT_MS (50)
 #define COLOR_REG_NUM (155)
+#define COLOR_BYPASS_ALL BIT(7)
 
 struct color_data {
 };
@@ -191,7 +192,9 @@ struct mml_comp_color {
 /* meta data for each different frame config */
 struct color_frame_data {
 	u16 labels[COLOR_REG_NUM];
+	u32 reg_cnt;
 	bool config_success;
+	bool bypassed;
 };
 
 #define color_frm_data(i)	((struct color_frame_data *)(i->data))
@@ -277,6 +280,43 @@ static struct mml_pq_comp_config_result *get_color_comp_config_result(
 	return task->pq_task->comp_config.result;
 }
 
+static void color_relay(struct cmdq_pkt *pkt, const phys_addr_t base_pa)
+{
+	cmdq_pkt_write(pkt, NULL, base_pa + COLOR_CFG_MAIN,
+		       COLOR_BYPASS_ALL, COLOR_BYPASS_ALL);
+	cmdq_pkt_write(pkt, NULL, base_pa + COLOR_CM1_EN, 0, 0x00000001);
+	cmdq_pkt_write(pkt, NULL, base_pa + COLOR_CM2_EN, 0, 0x00000001);
+	cmdq_pkt_write(pkt, NULL, base_pa + COLOR_START, 0x3, U32_MAX);
+}
+
+static bool color_regs_degenerate(const struct mml_pq_reg *regs, u32 cnt)
+{
+	bool has_adj1 = false, has_adj2 = false;
+	bool has_nonzero_y_slope = false;
+	u32 adj1 = 0, adj2 = 0, i;
+
+	for (i = 0; i < cnt; i++) {
+		u32 val = regs[i].value & regs[i].mask;
+
+		if (regs[i].offset == COLOR_CFG_MAIN &&
+		    (val & COLOR_BYPASS_ALL))
+			return false;
+		if (regs[i].offset == COLOR_G_PIC_ADJ_MAIN_1) {
+			has_adj1 = true;
+			adj1 = val;
+		} else if (regs[i].offset == COLOR_G_PIC_ADJ_MAIN_2) {
+			has_adj2 = true;
+			adj2 = val;
+		} else if (regs[i].offset >= COLOR_Y_SLOPE_1_0_MAIN &&
+			   regs[i].offset <= COLOR_Y_SLOPE_15_14_MAIN &&
+			   val) {
+			has_nonzero_y_slope = true;
+		}
+	}
+
+	return has_adj1 && has_adj2 && !adj1 && !adj2 && !has_nonzero_y_slope;
+}
+
 static s32 color_config_frame(struct mml_comp *comp, struct mml_task *task,
 			      struct mml_comp_config *ccfg)
 {
@@ -292,11 +332,9 @@ static s32 color_config_frame(struct mml_comp *comp, struct mml_task *task,
 	struct mml_pq_reg *regs = NULL;
 
 	if (!dest->pq_config.en_color) {
-		cmdq_pkt_write(pkt, NULL, base_pa + COLOR_START, 0x3, U32_MAX);
+		color_relay(pkt, base_pa);
 		return ret;
 	}
-
-	cmdq_pkt_write(pkt, NULL, base_pa + COLOR_START, 0x1, U32_MAX);
 
 	ret = mml_pq_get_comp_config_result(task, CONFIG_FRAME_WAIT_TIME_MS);
 
@@ -311,19 +349,38 @@ static s32 color_config_frame(struct mml_comp *comp, struct mml_task *task,
 	if (!result) {
 		mml_pq_err("%s: not get result from user lib", __func__);
 		color_frm->config_success = false;
+		color_frm->bypassed = true;
+		color_relay(pkt, base_pa);
 		ret = -EBUSY;
 		goto exit;
 	}
 
-	if (!result->color_reg_cnt) {
-		mml_pq_err("%s: not get correct reg count", __func__);
+	if (!result->color_reg_cnt || !result->color_regs ||
+	    result->color_reg_cnt > COLOR_REG_NUM) {
+		mml_pq_err("%s: invalid reg count %u", __func__,
+			result->color_reg_cnt);
 		color_frm->config_success = false;
+		color_frm->bypassed = true;
+		color_relay(pkt, base_pa);
 		ret = -EBUSY;
 		goto exit;
 	}
 
 	regs = result->color_regs;
+	if (color_regs_degenerate(regs, result->color_reg_cnt)) {
+		mml_pq_err("%s: zeroed color tuning regs (cnt=%u), bypass",
+			__func__, result->color_reg_cnt);
+		color_frm->config_success = false;
+		color_frm->bypassed = true;
+		color_relay(pkt, base_pa);
+		ret = 0;
+		goto exit;
+	}
+
+	cmdq_pkt_write(pkt, NULL, base_pa + COLOR_START, 0x1, U32_MAX);
+	color_frm->reg_cnt = result->color_reg_cnt;
 	color_frm->config_success = true;
+	color_frm->bypassed = false;
 
 	mml_pq_msg("%s:config color regs, count: %d", __func__,
 		result->color_reg_cnt);
@@ -388,9 +445,22 @@ static s32 color_reconfig_frame(struct mml_comp *comp, struct mml_task *task,
 	}
 
 	result = get_color_comp_config_result(task);
+	if (color_frm->bypassed)
+		return 0;
+
 	if (result && color_frm->config_success) {
 		s32 i;
 		struct mml_pq_reg *regs = result->color_regs;
+
+		if (!result->color_reg_cnt || !regs ||
+		    result->color_reg_cnt != color_frm->reg_cnt) {
+			mml_pq_err("%s: color reg count mismatch %u != %u, keep previous",
+				__func__, result->color_reg_cnt,
+				color_frm->reg_cnt);
+			return -EBUSY;
+		}
+		if (color_regs_degenerate(regs, result->color_reg_cnt))
+			return 0;
 
 		/* TODO: use different regs */
 		mml_pq_msg("%s:config color regs, count: %d", __func__,
