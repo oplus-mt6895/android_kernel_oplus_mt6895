@@ -1424,6 +1424,7 @@ static void core_config_pipe(struct mml_task *task, u32 pipe)
 	if (err < 0) {
 		mml_err("config fail task %p pipe %u pkt %p",
 			task, pipe, task->pkts[pipe]);
+		task->err = true;
 		core_taskdone_check(task);
 		goto exit;
 	}
@@ -1438,6 +1439,7 @@ static void core_config_pipe(struct mml_task *task, u32 pipe)
 	if (err < 0) {
 		mml_err("command fail task %p pipe %u pkt %p",
 			task, pipe, task->pkts[pipe]);
+		task->err = true;
 		core_taskdone_check(task);
 		goto exit;
 	}
@@ -1445,6 +1447,7 @@ static void core_config_pipe(struct mml_task *task, u32 pipe)
 	if (err < 0) {
 		mml_err("flush fail task %p pipe %u pkt %p",
 			task, pipe, task->pkts[pipe]);
+		task->err = true;
 		core_taskdone_check(task);
 	}
 

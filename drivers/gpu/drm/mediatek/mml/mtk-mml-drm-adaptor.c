@@ -290,6 +290,9 @@ static struct mml_frame_config *frame_config_find_reuse(
 		if (!idx)
 			mode = cfg->info.mode;
 
+		if (cfg->err)
+			continue;
+
 		if (submit->update && cfg->last_jobid == submit->job->jobid)
 			goto done;
 
@@ -554,7 +557,8 @@ static void task_submit_done(struct mml_task *task)
 		ctx->submit_cb(task->cb_param);
 
 	mutex_lock(&ctx->config_mutex);
-	task_move_to_running(task);
+	if (likely(!task->err))
+		task_move_to_running(task);
 	kref_put(&task->ref, task_move_to_destroy);
 	mutex_unlock(&ctx->config_mutex);
 }
@@ -631,7 +635,7 @@ static void task_frame_done(struct mml_task *task)
 
 	mutex_lock(&ctx->config_mutex);
 
-	if (unlikely(!task->pkts[0] || (cfg->dual && !task->pkts[1]))) {
+	if (unlikely(task->err || !task->pkts[0] || (cfg->dual && !task->pkts[1]))) {
 		task_state_dec(cfg, task, __func__);
 		mml_err("[drm]%s task cnt (%u %u %hhu) error from state %d",
 			__func__,
@@ -640,7 +644,17 @@ static void task_frame_done(struct mml_task *task)
 			cfg->done_task_cnt,
 			task->state);
 		task->err = true;
+		cfg->err = true;
 		kref_put(&task->ref, task_move_to_destroy);
+		if (!list_empty(&cfg->entry) &&
+		    list_empty(&cfg->await_tasks) &&
+		    list_empty(&cfg->tasks) &&
+		    list_empty(&cfg->done_tasks)) {
+			list_del_init(&cfg->entry);
+			ctx->config_cnt--;
+			kref_put(&cfg->ref, frame_config_queue_destroy);
+			goto done;
+		}
 	} else {
 		/* works fine, safe to move */
 		task_move_to_idle(task);

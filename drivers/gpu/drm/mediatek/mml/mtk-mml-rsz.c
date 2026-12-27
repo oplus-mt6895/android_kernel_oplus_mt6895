@@ -216,6 +216,7 @@ static s32 prepare_tile_data(struct rsz_tile_data *data, struct mml_task *task,
 			data->ver_algo = init_param->ver_algorithm;
 			data->ver_first = init_param->vertical_first;
 			data->ver_cubic_trunc = init_param->ver_cubic_trunc;
+			return 0;
 		} else if (result) {
 			mml_err("%s read rsz param index: %d out of count %d",
 				__func__, ccfg->node->out_idx, result->rsz_param_cnt);
@@ -223,11 +224,13 @@ static s32 prepare_tile_data(struct rsz_tile_data *data, struct mml_task *task,
 			mml_err("%s read rsz param index: %d",
 				__func__, ccfg->node->out_idx);
 		}
-	} else {
-		mml_err("get rsz param timeout: %d in %dms, job_id[%d]",
-			ret, RSZ_WAIT_TIMEOUT_MS, task->job.jobid);
+		mml_pq_put_tile_init_result(task);
+		return -EINVAL;
 	}
-	return 0;
+
+	mml_err("get rsz param timeout: %d in %dms, job_id[%d]",
+		ret, RSZ_WAIT_TIMEOUT_MS, task->job.jobid);
+	return ret;
 }
 
 static s32 rsz_tile_prepare(struct mml_comp *comp, struct mml_task *task,
@@ -247,8 +250,14 @@ static s32 rsz_tile_prepare(struct mml_comp *comp, struct mml_task *task,
 
 	data->rsz.crop = dest->crop;
 	if (!rsz_frm->relay_mode) {
+		s32 ret;
+
 		data->rsz.use_121filter = rsz_frm->use121filter;
-		prepare_tile_data(&data->rsz, task, ccfg);
+		ret = prepare_tile_data(&data->rsz, task, ccfg);
+		if (ret) {
+			mml_trace_ex_end();
+			return ret;
+		}
 	}
 	data->rsz.max_width = rsz->data->tile_width;
 	/* RSZ support crop capability */
