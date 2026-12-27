@@ -935,8 +935,18 @@ static s32 aal_reconfig_frame(struct mml_comp *comp, struct mml_task *task,
 	}
 
 	result = get_aal_comp_config_result(task);
-	if (!result || !aal_frm->config_success) {
+	if (!result || !aal_frm->config_success || !result->aal_curve) {
 		mml_pq_err("%s: not get result from user lib", __func__);
+		ret = -EBUSY;
+		goto exit;
+	}
+
+	idx = 0;
+	for (i = 0; i < aal_frm->reuse_curve.idx; i++)
+		idx += aal_frm->reuse_curve.offs[i].cnt;
+	if (idx > AAL_CURVE_NUM) {
+		mml_pq_err("%s: aal curve count overflow %u > %u, keep previous",
+			__func__, idx, AAL_CURVE_NUM);
 		ret = -EBUSY;
 		goto exit;
 	}

@@ -150,8 +150,8 @@
  *	((HDR_CURVE_NUM * 2 + HDR_REG_NUM * 3) / CMDQ_NUM_CMD(CMDQ_CMD_BUFFER_SIZE) + 3)
  * but labels may be divid due to write w/ mask between write w/o mask
  */
-#define HDR_LABEL_CNT_REG	6
-#define HDR_LABEL_CNT_CURVE	7
+#define HDR_LABEL_CNT_REG	10
+#define HDR_LABEL_CNT_CURVE	8
 #define HDR_LABEL_CNT		(HDR_LABEL_CNT_REG + HDR_LABEL_CNT_CURVE)
 
 struct hdr_data {
@@ -404,10 +404,12 @@ static s32 hdr_config_frame(struct mml_comp *comp, struct mml_task *task,
 		goto err;
 	}
 
-	if (!result->hdr_reg_cnt) {
+	if (!result->hdr_reg_cnt || !result->hdr_regs ||
+	    !result->hdr_regs[0].mask || !result->hdr_curve) {
 		hdr_frm->config_success = false;
-		mml_pq_err("%s: not get correct reg count", __func__);
+		mml_pq_err("%s: not get valid reg/curve result", __func__);
 		hdr_relay(pkt, base_pa, 0x1);
+		ret = -EINVAL;
 		goto err;
 	}
 
@@ -417,17 +419,41 @@ static s32 hdr_config_frame(struct mml_comp *comp, struct mml_task *task,
 	/* TODO: use different regs */
 	mml_pq_msg("%s:config hdr regs, count: %d", __func__, result->hdr_reg_cnt);
 	for (i = 0; i < result->hdr_reg_cnt; i++) {
-		mml_write_array(pkt, base_pa + regs[i].offset, regs[i].value,
-			regs[i].mask, reuse, cache, &hdr_frm->reuse_reg);
+		ret = mml_write_array(pkt, base_pa + regs[i].offset,
+			regs[i].value, regs[i].mask, reuse, cache,
+			&hdr_frm->reuse_reg);
+		if (ret) {
+			hdr_frm->config_success = false;
+			mml_pq_err("%s: write hdr reg %u failed: %d",
+				__func__, i, ret);
+			hdr_relay(pkt, base_pa, 0x1);
+			goto err;
+		}
 		mml_pq_msg("[hdr][config][%x] = %#x mask(%#x)",
 			regs[i].offset, regs[i].value, regs[i].mask);
 	}
 
 	for (i = 0; i < HDR_CURVE_NUM; i += 2) {
-		mml_write_array(pkt, base_pa + HDR_GAIN_TABLE_1, curve[i],
-			U32_MAX, reuse, cache, &hdr_frm->reuse_curve);
-		mml_write_array(pkt, base_pa + HDR_GAIN_TABLE_2, curve[i + 1],
-			U32_MAX, reuse, cache, &hdr_frm->reuse_curve);
+		ret = mml_write_array(pkt, base_pa + HDR_GAIN_TABLE_1,
+			curve[i], U32_MAX, reuse, cache,
+			&hdr_frm->reuse_curve);
+		if (ret) {
+			hdr_frm->config_success = false;
+			mml_pq_err("%s: write hdr curve %u failed: %d",
+				__func__, i, ret);
+			hdr_relay(pkt, base_pa, 0x1);
+			goto err;
+		}
+		ret = mml_write_array(pkt, base_pa + HDR_GAIN_TABLE_2,
+			curve[i + 1], U32_MAX, reuse, cache,
+			&hdr_frm->reuse_curve);
+		if (ret) {
+			hdr_frm->config_success = false;
+			mml_pq_err("%s: write hdr curve %u failed: %d",
+				__func__, i + 1, ret);
+			hdr_relay(pkt, base_pa, 0x1);
+			goto err;
+		}
 	}
 	cmdq_pkt_write(pkt, NULL, base_pa + HDR_HIST_ADDR, 1 << 8, 1 << 8);
 	cmdq_pkt_write(pkt, NULL, base_pa + HDR_HIST_CTRL_2, 1 << 31, 1 << 31);
@@ -759,8 +785,30 @@ static s32 hdr_reconfig_frame(struct mml_comp *comp, struct mml_task *task,
 	}
 
 	result = get_hdr_comp_config_result(task);
-	if (!result || !hdr_frm->config_success) {
-		mml_pq_err("%s: not get result from user lib", __func__);
+	if (!result || !hdr_frm->config_success || !result->hdr_reg_cnt ||
+	    !result->hdr_regs || !result->hdr_regs[0].mask ||
+	    !result->hdr_curve) {
+		mml_pq_err("%s: not get valid result from user lib", __func__);
+		ret = -EBUSY;
+		goto err;
+	}
+
+	val_idx = 0;
+	for (i = 0; i < hdr_frm->reuse_reg.idx; i++)
+		val_idx += hdr_frm->reuse_reg.offs[i].cnt;
+	if (val_idx > result->hdr_reg_cnt) {
+		mml_pq_err("%s: hdr reg count shrink %u > %u, keep previous",
+			__func__, val_idx, result->hdr_reg_cnt);
+		ret = -EBUSY;
+		goto err;
+	}
+
+	val_idx = 0;
+	for (i = 0; i < hdr_frm->reuse_curve.idx; i++)
+		val_idx += hdr_frm->reuse_curve.offs[i].cnt;
+	if (val_idx > HDR_CURVE_NUM) {
+		mml_pq_err("%s: hdr curve count overflow %u > %u, keep previous",
+			__func__, val_idx, HDR_CURVE_NUM);
 		ret = -EBUSY;
 		goto err;
 	}
