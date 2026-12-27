@@ -111,6 +111,7 @@ struct aw36515_flash {
 	struct aw36515_platform_data *pdata;
 	struct regmap *regmap;
 	struct mutex lock;
+	int torch_level;
 
 	enum v4l2_flash_led_mode led_mode;
 	struct v4l2_ctrl_handler ctrls_led[AW36515_LED_MAX];
@@ -257,13 +258,15 @@ static int aw36515_torch_brt_ctrl(struct aw36515_flash *flash,
 				 enum aw36515_led_id led_no, unsigned int brt)
 {
 	int rval;
+	unsigned int reg;
 	u8 br_bits;
 
 	pr_info("%s %d brt:%u", __func__, led_no, brt);
 	if (brt < AW36515_TORCH_BRT_MIN)
 		return aw36515_enable_ctrl(flash, led_no, false);
 
-	br_bits = AW36515_TORCH_BRT_uA_TO_REG(brt);
+	reg = AW36515_TORCH_BRT_uA_TO_REG(brt);
+	br_bits = reg > 0x7f ? 0x7f : (u8)reg;
 	if (led_no == AW36515_LED0)
 		rval = regmap_update_bits(flash->regmap,
 					  REG_LED0_TORCH_BR, 0x7f, br_bits);
@@ -794,6 +797,64 @@ err_node_put:
 	return -EINVAL;
 }
 
+static const unsigned int aw36515_torch_table[] = {
+	25000,
+	60000,
+	105700,
+	165000,
+	225000,
+};
+
+static ssize_t torchbrightness_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct aw36515_flash *flash = dev_get_drvdata(dev);
+	int level;
+
+	mutex_lock(&flash->lock);
+	level = flash->torch_level;
+	mutex_unlock(&flash->lock);
+
+	return scnprintf(buf, PAGE_SIZE, "%d\n", level);
+}
+
+static ssize_t torchbrightness_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t size)
+{
+	struct aw36515_flash *flash = dev_get_drvdata(dev);
+	int value;
+
+	if (kstrtoint(buf, 0, &value))
+		return -EINVAL;
+
+	if (value < 0)
+		value = 0;
+	else if (value > (int)ARRAY_SIZE(aw36515_torch_table))
+		value = (int)ARRAY_SIZE(aw36515_torch_table);
+
+	mutex_lock(&flash->lock);
+	if (value > 0) {
+		if (!flash->torch_level)
+			aw36515_set_driver(1);
+		aw36515_torch_brt_ctrl(flash, AW36515_LED0,
+				       aw36515_torch_table[value - 1]);
+		flash->led_mode = V4L2_FLASH_LED_MODE_TORCH;
+		aw36515_mode_ctrl(flash);
+		aw36515_enable_ctrl(flash, AW36515_LED0, true);
+	} else if (flash->torch_level) {
+		aw36515_enable_ctrl(flash, AW36515_LED0, false);
+		flash->led_mode = V4L2_FLASH_LED_MODE_NONE;
+		aw36515_mode_ctrl(flash);
+		aw36515_set_driver(0);
+	}
+	flash->torch_level = value;
+	mutex_unlock(&flash->lock);
+
+	return size;
+}
+
+static DEVICE_ATTR_RW(torchbrightness);
+
 static int aw36515_probe(struct i2c_client *client,
 			const struct i2c_device_id *devid)
 {
@@ -849,6 +910,9 @@ static int aw36515_probe(struct i2c_client *client,
 
 	i2c_set_clientdata(client, flash);
 
+	if (device_create_file(&client->dev, &dev_attr_torchbrightness))
+		pr_info("Failed to create torchbrightness sysfs\n");
+
 	pr_info("%s:%d", __func__, __LINE__);
 	return 0;
 }
@@ -857,6 +921,17 @@ static int aw36515_remove(struct i2c_client *client)
 {
 	struct aw36515_flash *flash = i2c_get_clientdata(client);
 	unsigned int i;
+
+	device_remove_file(&client->dev, &dev_attr_torchbrightness);
+	mutex_lock(&flash->lock);
+	if (flash->torch_level) {
+		aw36515_enable_ctrl(flash, AW36515_LED0, false);
+		flash->led_mode = V4L2_FLASH_LED_MODE_NONE;
+		aw36515_mode_ctrl(flash);
+		aw36515_set_driver(0);
+		flash->torch_level = 0;
+	}
+	mutex_unlock(&flash->lock);
 
 	for (i = AW36515_LED0; i < AW36515_LED_MAX; i++) {
 		v4l2_device_unregister_subdev(&flash->subdev_led[i]);
