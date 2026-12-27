@@ -1650,7 +1650,7 @@ static void mtk_get_ccorr_property(struct device_node *node)
 
 	ret = of_property_read_u32(node, "ccorr_prim_force_linear", &ccorr0_force_linear);
 	if (ret)
-		DDPPR_ERR("read ccorr_prim_force_linear failed\n");
+		DDPINFO("ccorr_prim_force_linear not set, defaulting to 0\n");
 
 	DDPINFO("%s:ccorr_bit:%d,ccorr_number:%d,ccorr_linear:%d,ccorr0 force linear:%d\n",
 		__func__, disp_ccorr_caps.ccorr_bit, disp_ccorr_caps.ccorr_number,
