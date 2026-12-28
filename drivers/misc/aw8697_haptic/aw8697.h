@@ -494,6 +494,9 @@ struct aw8697 {
         //wait_queue_head_t doneQ;
     bool done_flag;
     bool haptic_rtp_mode;
+    unsigned long last_vbat_jiffies;
+    unsigned long last_rtp_jiffies;
+    unsigned char last_bst_vol;
 #endif
 
 #ifdef OPLUS_FEATURE_CHG_BASIC
