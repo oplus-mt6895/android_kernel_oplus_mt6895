@@ -4584,12 +4584,12 @@ static int aw8697_haptic_play_mode(struct aw8697 *aw8697, unsigned char play_mod
                     AW8697_BIT_SYSCTRL_BST_MODE_MASK, AW8697_BIT_SYSCTRL_BST_MODE_BYPASS);
             if(aw8697->auto_boost) {
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_BST_AUTO,
-                        AW8697_BIT_BST_AUTO_BST_RAM_MASK, AW8697_BIT_BST_AUTO_BST_RTP_DISABLE);
+                        AW8697_BIT_BST_AUTO_BST_RTP_MASK, AW8697_BIT_BST_AUTO_BST_RTP_DISABLE);
             }
             aw8697_haptic_active(aw8697);
             if(aw8697->auto_boost) {
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_BST_AUTO,
-                        AW8697_BIT_BST_AUTO_BST_RAM_MASK, AW8697_BIT_BST_AUTO_BST_RTP_ENABLE);
+                        AW8697_BIT_BST_AUTO_BST_RTP_MASK, AW8697_BIT_BST_AUTO_BST_RTP_ENABLE);
                 aw8697_i2c_write_bits(aw8697, AW8697_REG_SYSCTRL,
                         AW8697_BIT_SYSCTRL_BST_MODE_MASK&AW8697_BIT_SYSCTRL_WORK_MODE_MASK,
                         AW8697_BIT_SYSCTRL_BST_MODE_BOOST|AW8697_BIT_SYSCTRL_STANDBY);
@@ -7271,7 +7271,9 @@ static long aw8697_file_unlocked_ioctl(struct file *file, unsigned int cmd, unsi
                 ret = -EINVAL;
                 break;
             }
-            aw8697_haptic_set_bst_vol(aw8697, 0x11);
+            aw8697_haptic_set_bst_vol(aw8697,
+                    aw8697->vmax > AW8697_HAPTIC_HIGH_LEVEL_REG_VAL ?
+                    AW8697_HAPTIC_HIGH_LEVEL_REG_VAL : aw8697->vmax);
             aw8697_haptic_play_mode(aw8697, AW8697_HAPTIC_RTP_MODE);
             aw8697_haptic_start(aw8697);
             usleep_range(2000, 2500);
@@ -7285,7 +7287,7 @@ static long aw8697_file_unlocked_ioctl(struct file *file, unsigned int cmd, unsi
                 ret = -EFAULT;
             break;
         case RICHTAP_SETTING_GAIN:
-            if(arg > 0x80)
+            if(arg >= 0x7f)
                 arg = 0x80;
             aw8697_i2c_write(aw8697, AW8697_REG_DATDBG, arg);
             break;
@@ -7294,7 +7296,9 @@ static long aw8697_file_unlocked_ioctl(struct file *file, unsigned int cmd, unsi
             aw8697_haptic_stop(aw8697);
             aw8697->done_flag = false;
             aw8697->haptic_rtp_mode = true;
-            aw8697_haptic_set_bst_vol(aw8697, 0x11);
+            aw8697_haptic_set_bst_vol(aw8697,
+                    aw8697->vmax > AW8697_HAPTIC_HIGH_LEVEL_REG_VAL ?
+                    AW8697_HAPTIC_HIGH_LEVEL_REG_VAL : aw8697->vmax);
             schedule_work(&aw8697->haptic_rtp_work);
             break;
         case RICHTAP_STOP_MODE:
@@ -10050,7 +10054,8 @@ static irqreturn_t aw8697_irq(int irq, void *data)
     }
     if(reg_val & AW8697_BIT_SYSINT_UVLI) {
         aw8697_op_clean_status(aw8697);
-        pr_err("%s chip uvlo int error\n", __func__);
+        pr_err("%s chip uvlo int error sysint=0x%02x dbgstat=0x%02x mode=%u vmax=0x%02x gain=0x%02x\n",
+                __func__, reg_val, dbg_val, aw8697->play_mode, aw8697->vmax, aw8697->gain);
     }
     if(reg_val & AW8697_BIT_SYSINT_OCDI) {
         aw8697_op_clean_status(aw8697);
