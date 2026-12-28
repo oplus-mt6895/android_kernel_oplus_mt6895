@@ -1948,6 +1948,9 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	struct jdi *ctx;
 	struct device_node *backlight;
 	int ret;
+/* #ifdef OPLUS_FEATURE_ONSCREENFINGERPRINT */
+	unsigned int fp_type = 0x08;
+/* #endif */ /* OPLUS_FEATURE_ONSCREENFINGERPRINT */
 	pr_info("[boe] nt37701a %s+\n", __func__);
 
 	if (is_probe_finish == true)
@@ -2080,6 +2083,9 @@ static int jdi_probe(struct mipi_dsi_device *dsi)
 	disp_aal_set_dre_en(1);
 	oplus_enhance_mipi_strength = 1;
 	flag_silky_panel = BL_SETTING_DELAY_60HZ;
+/* #ifdef OPLUS_FEATURE_ONSCREENFINGERPRINT */
+	oplus_ofp_set_fp_type(&fp_type);
+/* #endif */ /* OPLUS_FEATURE_ONSCREENFINGERPRINT */
 	pr_info("%s- lcm,nt37701a,vdo,60hz\n", __func__);
 
 	return ret;
