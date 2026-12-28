@@ -603,6 +603,8 @@ int oplus_display_panel_set_pwm_status(void *data)
 			rc = mtk_crtc_set_high_pwm_switch(crtc, *pwm_status);
 			hpwm_mode = (long)*pwm_status;
 		}
+	} else {
+		return -EOPNOTSUPP;
 	}
 	return rc;
 }
@@ -633,7 +635,7 @@ int oplus_display_panel_get_pwm_status(void *buf)
 		*pwm_status = hpwm_mode;
 		pr_info("%s: high pwm mode = %d\n", __func__, hpwm_mode);
 	} else {
-		*pwm_status = 0;
+		return -EOPNOTSUPP;
 	}
 
 	return 0;
