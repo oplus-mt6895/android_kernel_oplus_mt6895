@@ -8,6 +8,7 @@
 #include <linux/of_platform.h>
 #include <linux/pm_runtime.h>
 #include <linux/delay.h>
+#include <linux/module.h>
 #include <soc/mediatek/smi.h>
 
 #include "mtk_vcodec_enc_pm.h"
@@ -21,6 +22,16 @@
 #include <linux/regulator/consumer.h>
 #include "vcodec_dvfs.h"
 #define STD_VENC_FREQ 250000000
+
+static int venc_boost_fps = 90;
+module_param(venc_boost_fps, int, 0644);
+MODULE_PARM_DESC(venc_boost_fps,
+		 "Raise VENC OPP floor at or above this fps (0 to disable)");
+
+static int venc_boost_mhz = 624;
+module_param(venc_boost_mhz, int, 0644);
+MODULE_PARM_DESC(venc_boost_mhz,
+		 "Minimum VENC OPP MHz when venc_boost_fps triggers (0 to disable)");
 #endif
 
 #if ENC_EMI_BW
@@ -377,12 +388,44 @@ void set_venc_opp(struct mtk_vcodec_dev *dev, u32 freq)
 	}
 }
 
+static void mtk_venc_apply_boost(struct mtk_vcodec_dev *dev)
+{
+	struct list_head *item;
+	struct vcodec_inst *inst;
+	u32 boost_freq;
+	bool need_boost = false;
+
+	if (venc_boost_fps <= 0 || venc_boost_mhz <= 0)
+		return;
+
+	list_for_each(item, &dev->venc_dvfs_inst) {
+		inst = list_entry(item, struct vcodec_inst, list);
+		if (inst && inst->op_rate >= (u32)venc_boost_fps) {
+			need_boost = true;
+			break;
+		}
+	}
+
+	if (!need_boost)
+		return;
+
+	boost_freq = match_avail_freq(dev, MTK_INST_ENCODER,
+				      (u64)venc_boost_mhz * 1000000ULL);
+	if (boost_freq > dev->venc_dvfs_params.target_freq) {
+		dev->venc_dvfs_params.target_freq = boost_freq;
+		if (dev->venc_dvfs_params.freq_sum < boost_freq)
+			dev->venc_dvfs_params.freq_sum = boost_freq;
+	}
+	dev->venc_dvfs_params.per_frame_adjust = 0;
+}
+
 void mtk_venc_dvfs_begin_inst(struct mtk_vcodec_ctx *ctx)
 {
 	mtk_v4l2_debug(8, "[VENC] ctx = %p",  ctx);
 
 	if (need_update(ctx)) {
 		update_freq(ctx->dev, MTK_INST_ENCODER);
+		mtk_venc_apply_boost(ctx->dev);
 		mtk_v4l2_debug(4, "[VENC] freq %u", ctx->dev->venc_dvfs_params.target_freq);
 		set_venc_opp(ctx->dev, ctx->dev->venc_dvfs_params.target_freq);
 	}
@@ -394,6 +437,7 @@ void mtk_venc_dvfs_end_inst(struct mtk_vcodec_ctx *ctx)
 
 	if (remove_update(ctx)) {
 		update_freq(ctx->dev, MTK_INST_ENCODER);
+		mtk_venc_apply_boost(ctx->dev);
 		mtk_v4l2_debug(4, "[VENC] freq %u", ctx->dev->venc_dvfs_params.target_freq);
 		set_venc_opp(ctx->dev, ctx->dev->venc_dvfs_params.target_freq);
 	}

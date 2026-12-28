@@ -40,6 +40,24 @@ static unsigned int default_out_fmt_idx;
 static unsigned int default_cap_fmt_idx;
 static struct vb2_mem_ops venc_dma_contig_memops;
 static struct vb2_mem_ops venc_sec_dma_contig_memops;
+
+static int venc_force_cbr_fps = 60;
+module_param(venc_force_cbr_fps, int, 0644);
+MODULE_PARM_DESC(venc_force_cbr_fps,
+		 "Force CBR bitrate mode at or above this fps (0 to disable)");
+
+static unsigned int mtk_venc_effective_bitrate_mode(
+	const struct mtk_enc_params *enc_params, unsigned int mode)
+{
+	unsigned int fps = enc_params->framerate_denom ?
+		enc_params->framerate_num / enc_params->framerate_denom : 0;
+
+	if (venc_force_cbr_fps > 0 && fps >= (unsigned int)venc_force_cbr_fps &&
+	    mode == V4L2_MPEG_VIDEO_BITRATE_MODE_VBR)
+		return V4L2_MPEG_VIDEO_BITRATE_MODE_CBR;
+
+	return mode;
+}
 inline unsigned int log2_enc(__u32 value)
 {
 	unsigned int x = 0;
@@ -1178,7 +1196,8 @@ static void mtk_venc_set_param(struct mtk_vcodec_ctx *ctx,
 	param->operationrate = enc_params->operationrate;
 	param->scenario = enc_params->scenario;
 	param->prependheader = enc_params->prependheader;
-	param->bitratemode = enc_params->bitratemode;
+	param->bitratemode = mtk_venc_effective_bitrate_mode(
+		enc_params, enc_params->bitratemode);
 	param->roion = enc_params->roion;
 	param->heif_grid_size = enc_params->heif_grid_size;
 	// will copy to vsi, pass after streamon
@@ -2544,11 +2563,12 @@ static int mtk_venc_param_change(struct mtk_vcodec_ctx *ctx)
 
 	if (!ret &&
 	mtk_buf->param_change & MTK_ENCODE_PARAM_BITRATE_MODE) {
-		enc_prm->bitratemode = mtk_buf->enc_params.bitratemode;
+		enc_prm->bitratemode = mtk_venc_effective_bitrate_mode(
+			&mtk_buf->enc_params, mtk_buf->enc_params.bitratemode);
 		mtk_v4l2_debug(1, "[%d] idx=%d, bitratemode=%d",
 				ctx->id,
 				mtk_buf->vb.vb2_buf.index,
-				mtk_buf->enc_params.bitratemode);
+				enc_prm->bitratemode);
 		ret |= venc_if_set_param(ctx,
 					VENC_SET_PARAM_BITRATE_MODE,
 					enc_prm);
