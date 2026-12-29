@@ -11,8 +11,12 @@
 ******************************************************************/
 #include "oplus_display_panel.h"
 #include "oplus_display_onscreenfingerprint.h"
+#include <linux/mutex.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
+
+static DEFINE_MUTEX(panel_ref_lock);
+static DEFINE_MUTEX(panel_ioctl_lock);
 
 /*
 *set_seed equals to dim_dc_alpha
@@ -127,12 +131,9 @@ static const struct panel_ioctl_desc panel_ioctls[] = {
 
 static int panel_open(struct inode *inode, struct file *filp)
 {
-	if (panel_ref) {
-		pr_err("%s panel has already open\n", __func__);
-		return -1;
-	}
-
+	mutex_lock(&panel_ref_lock);
 	++panel_ref;
+	mutex_unlock(&panel_ref_lock);
 	try_module_get(THIS_MODULE);
 
 	return 0;
@@ -211,7 +212,9 @@ long panel_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	if (ksize > in_size) {
 		memset(kdata+in_size, 0, ksize-in_size);
 	}
-	retcode = func(kdata);  /*any lock here?*/
+	mutex_lock(&panel_ioctl_lock);
+	retcode = func(kdata);
+	mutex_unlock(&panel_ioctl_lock);
 
 	if (copy_to_user((void __user *)arg, kdata, out_size) != 0) {
 		retcode = -EFAULT;
@@ -230,7 +233,9 @@ err_panel:
 
 int panel_release(struct inode *inode, struct file *filp)
 {
+	mutex_lock(&panel_ref_lock);
 	--panel_ref;
+	mutex_unlock(&panel_ref_lock);
 	module_put(THIS_MODULE);
 	pr_err("%s\n", __func__);
 
