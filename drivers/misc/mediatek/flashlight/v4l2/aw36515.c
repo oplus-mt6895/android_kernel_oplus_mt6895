@@ -266,13 +266,13 @@ static int aw36515_torch_brt_ctrl(struct aw36515_flash *flash,
 		return aw36515_enable_ctrl(flash, led_no, false);
 
 	reg = AW36515_TORCH_BRT_uA_TO_REG(brt);
-	br_bits = reg > 0x7f ? 0x7f : (u8)reg;
+	br_bits = reg > 0xff ? 0xff : (u8)reg;
 	if (led_no == AW36515_LED0)
 		rval = regmap_update_bits(flash->regmap,
-					  REG_LED0_TORCH_BR, 0x7f, br_bits);
+					  REG_LED0_TORCH_BR, 0xff, br_bits);
 	else
 		rval = regmap_update_bits(flash->regmap,
-					  REG_LED1_TORCH_BR, 0x7f, br_bits);
+					  REG_LED1_TORCH_BR, 0xff, br_bits);
 
 	return rval;
 }
@@ -799,10 +799,10 @@ err_node_put:
 
 static const unsigned int aw36515_torch_table[] = {
 	25000,
-	60000,
-	105700,
-	165000,
-	225000,
+	50000,
+	100000,
+	200000,
+	400000,
 };
 
 static ssize_t torchbrightness_show(struct device *dev,
