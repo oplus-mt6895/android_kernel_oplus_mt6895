@@ -219,6 +219,17 @@ bool oplus_ofp_get_fake_aod_mode(void)
 }
 EXPORT_SYMBOL(oplus_ofp_get_fake_aod_mode);
 
+bool oplus_ofp_get_fp_press(void)
+{
+	struct oplus_ofp_params *p_oplus_ofp_params = oplus_ofp_get_params();
+
+	if (!p_oplus_ofp_params)
+		return false;
+
+	return p_oplus_ofp_params->fp_press;
+}
+EXPORT_SYMBOL(oplus_ofp_get_fp_press);
+
 int oplus_ofp_get_hbm_state(void)
 {
 	struct oplus_ofp_params *p_oplus_ofp_params = oplus_ofp_get_params();
@@ -565,6 +576,8 @@ static int oplus_ofp_hbm_wait_handle(struct drm_crtc *crtc, struct cmdq_pkt *cmd
 	return ret;
 }
 
+extern int oplus_dc_alpha;
+
 static int oplus_ofp_set_panel_hbm(struct drm_crtc *crtc, bool hbm_en)
 {
 	bool doze_en = false;
@@ -616,6 +629,19 @@ static int oplus_ofp_set_panel_hbm(struct drm_crtc *crtc, bool hbm_en)
 	dim_first = hbm_en && !oplus_ofp_get_aod_state() &&
 		    !p_oplus_ofp_params->aod_unlocking;
 	if (dim_first) {
+		bool dc_exited = false;
+
+		if (oplus_dc_alpha) {
+			int bl = (int)oplus_display_brightness;
+			struct cmdq_pkt *dc_cmdq = NULL;
+
+			OFP_INFO("exit DC before HBM: bl=%d dc_alpha=%d\n",
+				 bl, oplus_dc_alpha);
+			mtk_drm_send_lcm_cmd_prepare(crtc, &dc_cmdq);
+			comp->funcs->io_cmd(comp, dc_cmdq, DSI_SET_BL, &bl);
+			mtk_drm_send_lcm_cmd_flush(crtc, &dc_cmdq, true);
+			dc_exited = true;
+		}
 		dim_alpha = oplus_get_fod_dim_alpha();
 		OFP_INFO("fod overlay on: bl=%u dim_alpha=0x%x\n",
 			 oplus_display_brightness, dim_alpha);
@@ -634,6 +660,14 @@ static int oplus_ofp_set_panel_hbm(struct drm_crtc *crtc, bool hbm_en)
 			OFP_ERR("wait fod frame done aborted: wait=%ld fp_press=%d\n",
 				wait_ret, p_oplus_ofp_params->fp_press);
 			mtk_crtc_set_fod_overlay(crtc, false, 0, NULL);
+			if (dc_exited && !p_oplus_ofp_params->fp_press) {
+				int bl = (int)oplus_display_brightness;
+				struct cmdq_pkt *dc_cmdq = NULL;
+
+				mtk_drm_send_lcm_cmd_prepare(crtc, &dc_cmdq);
+				comp->funcs->io_cmd(comp, dc_cmdq, DSI_SET_BL, &bl);
+				mtk_drm_send_lcm_cmd_flush(crtc, &dc_cmdq, true);
+			}
 			mtk_drm_trace_end();
 			return wait_ret ? 0 : -ETIMEDOUT;
 		}

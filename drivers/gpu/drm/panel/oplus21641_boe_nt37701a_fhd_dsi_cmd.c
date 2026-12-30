@@ -1178,7 +1178,8 @@ static int oplus_lcm_dc_backlight(void *dsi, dcs_write_gce cb,void *handle,unsig
 
 	if (pq_trigger == 0)
 		return level;
-	if (!oplus_dc_enable_real || hbm_en || level < 4 || level > DC_BAKLIGHT_THERSHOLD) {
+	if (!oplus_dc_enable_real || hbm_en || oplus_ofp_get_fp_press() ||
+	    level < 4 || level > DC_BAKLIGHT_THERSHOLD) {
 		goto dc_disable;
 	}
 

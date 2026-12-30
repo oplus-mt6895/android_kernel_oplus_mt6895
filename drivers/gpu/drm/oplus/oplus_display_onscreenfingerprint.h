@@ -114,6 +114,7 @@ int oplus_ofp_init(void *mtk_drm_private);
 int oplus_ofp_get_aod_state(void);
 int oplus_ofp_set_aod_state(bool aod_state);
 bool oplus_ofp_get_fake_aod_mode(void);
+bool oplus_ofp_get_fp_press(void);
 int oplus_ofp_get_hbm_state(void);
 int oplus_ofp_set_hbm_state(bool hbm_state);
 int oplus_ofp_property_update(int prop_id, unsigned int prop_val);
