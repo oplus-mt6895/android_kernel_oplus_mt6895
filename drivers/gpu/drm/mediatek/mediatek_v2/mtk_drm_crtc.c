@@ -11656,6 +11656,322 @@ int mtk_crtc_restore_paper_texture(struct drm_crtc *crtc, bool enable, struct cm
 	return ret;
 }
 
+#define OFP_FOD_CENTER_X	540
+#define OFP_FOD_CENTER_Y	2184
+#define OFP_FOD_RADIUS		94
+#define OFP_FOD_SIZE		(OFP_FOD_RADIUS * 2)
+
+static struct mtk_drm_gem_obj *g_fod_circle_gem;
+static bool g_fod_overlay_active;
+static unsigned int g_fod_dim_alpha = 0xFF;
+
+bool mtk_crtc_is_fod_overlay_active(void)
+{
+	return READ_ONCE(g_fod_overlay_active);
+}
+
+void mtk_crtc_clear_fod_overlay_state(void)
+{
+	WRITE_ONCE(g_fod_overlay_active, false);
+}
+
+static struct mtk_ddp_comp *mtk_crtc_find_top_ovl(struct mtk_drm_crtc *mtk_crtc)
+{
+	int i, j, type;
+	struct mtk_ddp_comp *ovl_comp = NULL;
+	struct mtk_ddp_comp *comp;
+
+	for_each_comp_in_cur_crtc_path(comp, mtk_crtc, i, j) {
+		type = mtk_ddp_comp_get_type(comp->id);
+		if (type == MTK_DISP_OVL)
+			ovl_comp = comp;
+		else if (type == MTK_DISP_RDMA)
+			break;
+	}
+
+	return ovl_comp;
+}
+
+static int mtk_crtc_ensure_fod_circle_gem(struct drm_device *dev)
+{
+	size_t size = OFP_FOD_SIZE * OFP_FOD_SIZE * 4;
+	u32 *buf;
+	int x, y;
+	int r_out = (2 * OFP_FOD_RADIUS) - 1;
+	int r_in = r_out - 2;
+	int r_out2 = r_out * r_out;
+	int r_in2 = r_in * r_in;
+
+	if (g_fod_circle_gem)
+		return 0;
+
+	g_fod_circle_gem = mtk_drm_gem_create(dev, size, true);
+	if (IS_ERR_OR_NULL(g_fod_circle_gem)) {
+		DDPPR_ERR("%s: alloc fod circle gem failed\n", __func__);
+		g_fod_circle_gem = NULL;
+		return -ENOMEM;
+	}
+
+	buf = (u32 *)g_fod_circle_gem->kvaddr;
+	for (y = 0; y < OFP_FOD_SIZE; y++) {
+		int dy = 2 * y - (OFP_FOD_SIZE - 1);
+
+		for (x = 0; x < OFP_FOD_SIZE; x++) {
+			int dx = 2 * x - (OFP_FOD_SIZE - 1);
+			int d2 = dx * dx + dy * dy;
+
+			if (d2 <= r_in2) {
+				buf[y * OFP_FOD_SIZE + x] = 0xFFFFFFFFU;
+			} else if (d2 >= r_out2) {
+				buf[y * OFP_FOD_SIZE + x] = 0x00000000U;
+			} else {
+				u32 a = (u32)(((u64)(r_out2 - d2) * 255) /
+					      (r_out2 - r_in2));
+				buf[y * OFP_FOD_SIZE + x] =
+					(a << 24) | (a << 16) | (a << 8) | a;
+			}
+		}
+	}
+	wmb();
+
+	return 0;
+}
+
+static void mtk_crtc_apply_fod_layers(struct drm_crtc *crtc,
+				      struct mtk_ddp_comp *ovl_comp,
+				      int dim_lye, int circle_lye,
+				      unsigned int dim_alpha,
+				      struct cmdq_pkt *cmdq_handle)
+{
+	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
+	struct mtk_plane_state dim_state;
+	struct mtk_plane_state circle_state;
+	unsigned int w = crtc->state->adjusted_mode.hdisplay;
+	unsigned int h = crtc->state->adjusted_mode.vdisplay;
+	unsigned int dst_x = OFP_FOD_CENTER_X - OFP_FOD_RADIUS;
+	unsigned int dst_y = OFP_FOD_CENTER_Y - OFP_FOD_RADIUS;
+
+	if (!w || !h)
+		return;
+
+	disable_attached_layer(crtc, ovl_comp, dim_lye, cmdq_handle);
+	disable_attached_layer(crtc, ovl_comp, circle_lye, cmdq_handle);
+
+	/* Full-screen black hardware DIM layer (zero DRAM fetch via addr=0) */
+	memset(&dim_state, 0, sizeof(dim_state));
+	dim_state.base.crtc = crtc;
+	dim_state.base.src.x2 = w << 16;
+	dim_state.base.src.y2 = h << 16;
+	dim_state.base.dst.x2 = w;
+	dim_state.base.dst.y2 = h;
+	dim_state.pending.enable = true;
+	dim_state.pending.addr = 0;
+	dim_state.pending.format = DRM_FORMAT_RGB888;
+	dim_state.pending.pitch = w * 3;
+	dim_state.pending.width = w;
+	dim_state.pending.height = h;
+	dim_state.pending.config = 1;
+	dim_state.pending.dirty = 1;
+	dim_state.pending.prop_val[PLANE_PROP_ALPHA_CON] = 0x1;
+	dim_state.pending.prop_val[PLANE_PROP_PLANE_ALPHA] =
+		clamp_t(unsigned int, dim_alpha, 0, 0xFF);
+	dim_state.pending.prop_val[PLANE_PROP_COMPRESS] = 0;
+	dim_state.comp_state.comp_id = ovl_comp->id;
+	dim_state.comp_state.lye_id = dim_lye;
+	dim_state.comp_state.ext_lye_id = LYE_NORMAL;
+
+	if (mtk_crtc->is_dual_pipe)
+		mtk_crtc_dual_layer_config(mtk_crtc, ovl_comp, dim_lye,
+					   &dim_state, cmdq_handle);
+	else
+		mtk_ddp_comp_layer_config(ovl_comp, dim_lye,
+					  &dim_state, cmdq_handle);
+
+	/* White illumination circle above the dim scrim */
+	memset(&circle_state, 0, sizeof(circle_state));
+	circle_state.base.crtc = crtc;
+	circle_state.base.src.x2 = OFP_FOD_SIZE << 16;
+	circle_state.base.src.y2 = OFP_FOD_SIZE << 16;
+	circle_state.base.dst.x1 = dst_x;
+	circle_state.base.dst.x2 = dst_x + OFP_FOD_SIZE;
+	circle_state.base.dst.y1 = dst_y;
+	circle_state.base.dst.y2 = dst_y + OFP_FOD_SIZE;
+	circle_state.pending.enable = true;
+	circle_state.pending.addr = g_fod_circle_gem->dma_addr;
+	circle_state.pending.size = OFP_FOD_SIZE * OFP_FOD_SIZE * 4;
+	circle_state.pending.pitch = OFP_FOD_SIZE * 4;
+	circle_state.pending.format = DRM_FORMAT_ARGB8888;
+	circle_state.pending.dst_x = dst_x;
+	circle_state.pending.dst_y = dst_y;
+	circle_state.pending.width = OFP_FOD_SIZE;
+	circle_state.pending.height = OFP_FOD_SIZE;
+	circle_state.pending.config = 1;
+	circle_state.pending.dirty = 1;
+	circle_state.pending.prop_val[PLANE_PROP_ALPHA_CON] = 0x1;
+	circle_state.pending.prop_val[PLANE_PROP_PLANE_ALPHA] = 0xFF;
+	circle_state.pending.prop_val[PLANE_PROP_COMPRESS] = 0;
+	circle_state.comp_state.comp_id = ovl_comp->id;
+	circle_state.comp_state.lye_id = circle_lye;
+	circle_state.comp_state.ext_lye_id = LYE_NORMAL;
+
+	if (mtk_crtc->is_dual_pipe)
+		mtk_crtc_dual_layer_config(mtk_crtc, ovl_comp, circle_lye,
+					   &circle_state, cmdq_handle);
+	else
+		mtk_ddp_comp_layer_config(ovl_comp, circle_lye,
+					  &circle_state, cmdq_handle);
+}
+
+static void mtk_crtc_disable_fod_layers(struct drm_crtc *crtc,
+					struct mtk_ddp_comp *ovl_comp,
+					int dim_lye, int circle_lye,
+					struct cmdq_pkt *cmdq_handle)
+{
+	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
+	struct mtk_drm_private *priv = crtc->dev->dev_private;
+	struct mtk_ddp_comp *r_comp = NULL;
+	int i;
+
+	if (mtk_crtc->is_dual_pipe)
+		r_comp = priv->ddp_comp[dual_pipe_comp_mapping(priv->data->mmsys_id,
+							       ovl_comp->id)];
+
+	if (r_comp) {
+		mtk_ddp_comp_layer_off(r_comp, dim_lye, LYE_NORMAL, cmdq_handle);
+		mtk_ddp_comp_layer_off(r_comp, circle_lye, LYE_NORMAL, cmdq_handle);
+	}
+	mtk_ddp_comp_layer_off(ovl_comp, dim_lye, LYE_NORMAL, cmdq_handle);
+	mtk_ddp_comp_layer_off(ovl_comp, circle_lye, LYE_NORMAL, cmdq_handle);
+
+	/* Restore any active HWC planes that were using those OVL slots */
+	for (i = 0; i < mtk_crtc->layer_nr; i++) {
+		struct drm_plane *plane = &mtk_crtc->planes[i].base;
+		struct mtk_plane_state *ps = to_mtk_plane_state(plane->state);
+
+		if (!ps->pending.enable)
+			continue;
+		if (ps->comp_state.comp_id != ovl_comp->id)
+			continue;
+		if (ps->comp_state.lye_id != dim_lye &&
+		    ps->comp_state.lye_id != circle_lye)
+			continue;
+
+		if (mtk_crtc->is_dual_pipe)
+			mtk_crtc_dual_layer_config(mtk_crtc, ovl_comp, i,
+						   ps, cmdq_handle);
+		else
+			mtk_ddp_comp_layer_config(ovl_comp, i, ps, cmdq_handle);
+	}
+}
+
+void mtk_crtc_restore_fod_overlay_layers(struct drm_crtc *crtc,
+					 struct cmdq_pkt *crtc_cmdq_handle)
+{
+	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
+	struct mtk_ddp_comp *ovl_comp;
+	int lay_num;
+
+	if (!crtc || !crtc_cmdq_handle || !mtk_crtc_is_fod_overlay_active())
+		return;
+	if (!g_fod_circle_gem)
+		return;
+
+	ovl_comp = mtk_crtc_find_top_ovl(mtk_crtc);
+	if (!ovl_comp)
+		return;
+
+	lay_num = mtk_ovl_layer_num(ovl_comp);
+	if (lay_num < 2)
+		return;
+
+	mtk_crtc_apply_fod_layers(crtc, ovl_comp, lay_num - 2, lay_num - 1,
+				  READ_ONCE(g_fod_dim_alpha), crtc_cmdq_handle);
+}
+
+int mtk_crtc_set_fod_overlay(struct drm_crtc *crtc, bool enable,
+			     unsigned int dim_alpha,
+			     struct cmdq_pkt *crtc_cmdq_handle)
+{
+	struct mtk_drm_crtc *mtk_crtc;
+	struct mtk_ddp_comp *ovl_comp;
+	struct cmdq_pkt *cmdq_handle = crtc_cmdq_handle;
+	bool own_pkt = false;
+	int lay_num;
+	int ret = 0;
+
+	if (!crtc)
+		return -EINVAL;
+
+	mtk_crtc = to_mtk_crtc(crtc);
+	if (!mtk_crtc->enabled) {
+		if (!enable)
+			WRITE_ONCE(g_fod_overlay_active, false);
+		return -EINVAL;
+	}
+
+	ovl_comp = mtk_crtc_find_top_ovl(mtk_crtc);
+	if (!ovl_comp) {
+		DDPPR_ERR("%s: top ovl comp not found\n", __func__);
+		return -ENODEV;
+	}
+
+	lay_num = mtk_ovl_layer_num(ovl_comp);
+	if (lay_num < 2) {
+		DDPPR_ERR("%s: invalid ovl layer num %d\n", __func__, lay_num);
+		return -EINVAL;
+	}
+
+	if (enable) {
+		ret = mtk_crtc_ensure_fod_circle_gem(crtc->dev);
+		if (ret)
+			return ret;
+		WRITE_ONCE(g_fod_dim_alpha, clamp_t(unsigned int, dim_alpha, 0, 0xFF));
+		WRITE_ONCE(g_fod_overlay_active, true);
+	} else {
+		if (!READ_ONCE(g_fod_overlay_active))
+			return 0;
+		WRITE_ONCE(g_fod_overlay_active, false);
+	}
+
+	if (!cmdq_handle) {
+		mtk_crtc_pkt_create(&cmdq_handle, crtc,
+				    mtk_crtc->gce_obj.client[CLIENT_CFG]);
+		if (!cmdq_handle)
+			return -ENOMEM;
+		own_pkt = true;
+		cmdq_pkt_wfe(cmdq_handle,
+			     mtk_crtc->gce_obj.event[EVENT_CABC_EOF]);
+	}
+
+	if (enable)
+		mtk_crtc_apply_fod_layers(crtc, ovl_comp, lay_num - 2,
+					  lay_num - 1, dim_alpha, cmdq_handle);
+	else
+		mtk_crtc_disable_fod_layers(crtc, ovl_comp, lay_num - 2,
+					    lay_num - 1, cmdq_handle);
+
+	if (own_pkt) {
+		if (mtk_crtc_is_frame_trigger_mode(crtc) &&
+		    mtk_crtc_with_trigger_loop(crtc)) {
+			cmdq_pkt_set_event(cmdq_handle,
+				mtk_crtc->gce_obj.event[EVENT_STREAM_EOF]);
+			cmdq_pkt_set_event(cmdq_handle,
+				mtk_crtc->gce_obj.event[EVENT_STREAM_DIRTY]);
+		} else {
+			mtk_disp_mutex_enable_cmdq(mtk_crtc->mutex[0],
+				cmdq_handle, mtk_crtc->gce_obj.base);
+		}
+		cmdq_pkt_set_event(cmdq_handle,
+				   mtk_crtc->gce_obj.event[EVENT_CABC_EOF]);
+		ret = cmdq_pkt_flush(cmdq_handle);
+		if (ret)
+			DDPPR_ERR("%s: cmdq flush failed %d\n", __func__, ret);
+		cmdq_pkt_destroy(cmdq_handle);
+	}
+
+	return ret;
+}
+
 static void mtk_drm_crtc_atomic_flush(struct drm_crtc *crtc,
 				      struct drm_crtc_state *old_crtc_state)
 {
@@ -11924,6 +12240,9 @@ static void mtk_drm_crtc_atomic_flush(struct drm_crtc *crtc,
 			mtk_crtc->papering_hrt_idx = (unsigned int) -1;
 		}
 	}
+
+	if (index == 0 && mtk_crtc_is_fod_overlay_active())
+		mtk_crtc_restore_fod_overlay_layers(crtc, cmdq_handle);
 
 #ifndef DRM_CMDQ_DISABLE
 #ifdef MTK_DRM_CMDQ_ASYNC

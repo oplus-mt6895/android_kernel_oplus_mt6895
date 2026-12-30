@@ -10,11 +10,14 @@
 ** Zhongliuhe      2021/12/10        1.0          Modify for OFP
 ******************************************************************/
 
+#include <linux/wait.h>
+#include <linux/workqueue.h>
 #include "oplus_display_onscreenfingerprint.h"
 #include "mtk_drm_drv.h"
 #include "mtk_drm_helper.h"
 #include "mtk_drm_trace.h"
 #include "mtk_drm_crtc.h"
+#include "mtk_drm_ddp.h"
 #include "mtk_drm_mmp.h"
 #include "mtk_disp_notify.h"
 #include "mtk_log.h"
@@ -24,6 +27,15 @@
 #ifdef OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION
 #include "oplus_display_temp_compensation.h"
 #endif /* OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION */
+
+#define OFP_FP_PRESS_TIMEOUT_MS							3000
+
+static void oplus_ofp_fp_press_timeout_work_fn(struct work_struct *work);
+static DECLARE_DELAYED_WORK(g_fp_press_timeout_work,
+			    oplus_ofp_fp_press_timeout_work_fn);
+static ktime_t g_fp_press_deadline;
+static DECLARE_WAIT_QUEUE_HEAD(g_fod_icon_wq);
+static int g_fod_scanout_state;
 
 /* -------------------- macro -------------------- */
 /* fp type bit setting */
@@ -65,6 +77,7 @@ extern unsigned int oplus_display_brightness;
 extern struct oplus_demura_setting_table demura_setting;
 /* extern functions */
 extern void lcdinfo_notify(unsigned long val, void *v);
+extern int oplus_get_fod_dim_alpha(void);
 
 /* -------------------- oplus_ofp_params -------------------- */
 static struct oplus_ofp_params *oplus_ofp_get_params(void)
@@ -555,6 +568,11 @@ static int oplus_ofp_hbm_wait_handle(struct drm_crtc *crtc, struct cmdq_pkt *cmd
 static int oplus_ofp_set_panel_hbm(struct drm_crtc *crtc, bool hbm_en)
 {
 	bool doze_en = false;
+	bool fod_changed = false;
+	bool dim_first = false;
+	int dim_alpha;
+	int ret;
+	long wait_ret;
 	struct oplus_ofp_params *p_oplus_ofp_params = oplus_ofp_get_params();
 	struct mtk_drm_crtc *mtk_crtc = to_mtk_crtc(crtc);
 	struct mtk_ddp_comp *comp = mtk_ddp_comp_request_output(mtk_crtc);
@@ -570,6 +588,14 @@ static int oplus_ofp_set_panel_hbm(struct drm_crtc *crtc, bool hbm_en)
 		return 0;
 	}
 
+	if (hbm_en && (!p_oplus_ofp_params->fp_press ||
+	    (oplus_display_brightness == 0 && !oplus_ofp_get_aod_state()))) {
+		OFP_INFO("skip hbm on: fp_press=%d bl=%u aod=%d\n",
+			 p_oplus_ofp_params->fp_press,
+			 oplus_display_brightness, oplus_ofp_get_aod_state());
+		return 0;
+	}
+
 	if (!(comp && comp->funcs && comp->funcs->io_cmd)) {
 		OFP_ERR("Invalid params\n");
 		return -EINVAL;
@@ -581,6 +607,37 @@ static int oplus_ofp_set_panel_hbm(struct drm_crtc *crtc, bool hbm_en)
 	}
 
 	mtk_drm_trace_begin("oplus_ofp_set_panel_hbm");
+
+	/*
+	 * On normal screen-on taps, push the dim scrim + spot to DDIC GRAM
+	 * and wait for RDMA FRAME_DONE before sending global DSI_HBM_SET 1 so
+	 * the panel never illuminates an un-dimmed frame at full HBM.
+	 */
+	dim_first = hbm_en && !oplus_ofp_get_aod_state() &&
+		    !p_oplus_ofp_params->aod_unlocking;
+	if (dim_first) {
+		dim_alpha = oplus_get_fod_dim_alpha();
+		OFP_INFO("fod overlay on: bl=%u dim_alpha=0x%x\n",
+			 oplus_display_brightness, dim_alpha);
+		ret = mtk_crtc_set_fod_overlay(crtc, true, dim_alpha, NULL);
+		if (ret) {
+			OFP_ERR("set fod overlay on failed: %d\n", ret);
+			mtk_drm_trace_end();
+			return ret;
+		}
+		WRITE_ONCE(g_fod_scanout_state, 0);
+		wait_ret = wait_event_timeout(g_fod_icon_wq,
+			READ_ONCE(g_fod_scanout_state) == 2 ||
+			!p_oplus_ofp_params->fp_press,
+			msecs_to_jiffies(50));
+		if (!wait_ret || !p_oplus_ofp_params->fp_press) {
+			OFP_ERR("wait fod frame done aborted: wait=%ld fp_press=%d\n",
+				wait_ret, p_oplus_ofp_params->fp_press);
+			mtk_crtc_set_fod_overlay(crtc, false, 0, NULL);
+			mtk_drm_trace_end();
+			return wait_ret ? 0 : -ETIMEDOUT;
+		}
+	}
 
 	mtk_drm_trace_begin("mtk_drm_send_lcm_cmd_prepare");
 	OFP_INFO("prepare to send hbm cmd\n");
@@ -597,8 +654,27 @@ static int oplus_ofp_set_panel_hbm(struct drm_crtc *crtc, bool hbm_en)
 		mtk_drm_trace_end();
 	}
 
-	/* delay before hbm cmd */
-	oplus_ofp_hbm_wait_handle(crtc, cmdq_handle, true, hbm_en);
+	/* delay before hbm cmd (already waited a full frame on dim_first path) */
+	if (!dim_first)
+		oplus_ofp_hbm_wait_handle(crtc, cmdq_handle, true, hbm_en);
+
+	/* update kernel OVL dim scrim + spot in the same cmdq packet on AOD/off paths */
+	if (hbm_en && !dim_first) {
+		dim_alpha = oplus_get_fod_dim_alpha();
+		OFP_INFO("fod overlay on: bl=%u dim_alpha=0x%x\n",
+			 oplus_display_brightness, dim_alpha);
+		ret = mtk_crtc_set_fod_overlay(crtc, true, dim_alpha, cmdq_handle);
+		if (ret) {
+			OFP_ERR("set fod overlay on failed: %d\n", ret);
+			mtk_drm_send_lcm_cmd_flush(crtc, &cmdq_handle, true);
+			mtk_drm_trace_end();
+			return ret;
+		}
+		fod_changed = true;
+	} else if (!hbm_en && mtk_crtc_is_fod_overlay_active()) {
+		mtk_crtc_set_fod_overlay(crtc, false, 0, cmdq_handle);
+		fod_changed = true;
+	}
 
 	/* send hbm cmd */
 	mtk_drm_trace_begin("DSI_HBM_SET");
@@ -618,6 +694,17 @@ static int oplus_ofp_set_panel_hbm(struct drm_crtc *crtc, bool hbm_en)
 		}
 	}
 #endif /* OPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION */
+
+	if (fod_changed) {
+		if (mtk_crtc_is_frame_trigger_mode(crtc) &&
+		    mtk_crtc_with_trigger_loop(crtc)) {
+			cmdq_pkt_set_event(cmdq_handle,
+				mtk_crtc->gce_obj.event[EVENT_STREAM_DIRTY]);
+		} else {
+			mtk_disp_mutex_enable_cmdq(mtk_crtc->mutex[0],
+				cmdq_handle, mtk_crtc->gce_obj.base);
+		}
+	}
 
 	mtk_drm_trace_begin("mtk_drm_send_lcm_cmd_flush");
 	mtk_drm_send_lcm_cmd_flush(crtc, &cmdq_handle, true);
@@ -660,18 +747,15 @@ int oplus_ofp_hbm_handle(void *drm_crtc, void *mtk_crtc_state, void *cmdq_pkt)
 	OFP_DEBUG("hbm_en = %d\n", hbm_en);
 
 	if (mtk_crtc_is_frame_trigger_mode(crtc) || oplus_ofp_video_mode_aod_fod_is_enabled()) {
-		if ((!state->prop_val[CRTC_PROP_DOZE_ACTIVE] && hbm_en > 0 && oplus_display_brightness != 0)
-			|| (state->prop_val[CRTC_PROP_DOZE_ACTIVE] && hbm_en > 1 && oplus_display_brightness != 0)) {
-			OFP_DEBUG("set hbm on\n");
-			oplus_ofp_set_panel_hbm(crtc, true);
-
+		if (p_oplus_ofp_params->fp_press && oplus_ofp_get_hbm_state()) {
 			/*bypass pq when enter hbm */
 			mtk_atomic_hbm_bypass_pq(crtc, cmdq_handle, 1);
 			OFP_DEBUG("bypass pq in hbm mode\n");
-		} else if (hbm_en == 0 || p_oplus_ofp_params->fp_press == false
-			|| oplus_display_brightness == 0) {
-			OFP_DEBUG("set hbm off\n");
-			oplus_ofp_set_panel_hbm(crtc, false);
+		} else if (!p_oplus_ofp_params->fp_press) {
+			if (oplus_ofp_get_hbm_state()) {
+				OFP_DEBUG("set hbm off\n");
+				oplus_ofp_set_panel_hbm(crtc, false);
+			}
 
 			/*no need to bypass pq when exit hbm */
 			mtk_atomic_hbm_bypass_pq(crtc, cmdq_handle, 0);
@@ -688,7 +772,7 @@ int oplus_ofp_hbm_handle(void *drm_crtc, void *mtk_crtc_state, void *cmdq_pkt)
 int oplus_ofp_pressed_icon_status_update(int irq_type)
 {
 	struct oplus_ofp_params *p_oplus_ofp_params = oplus_ofp_get_params();
-	static int last_hbm_enable = 0;
+	bool icon_en;
 
 	if (!p_oplus_ofp_params) {
 		OFP_ERR("Invalid params\n");
@@ -697,17 +781,27 @@ int oplus_ofp_pressed_icon_status_update(int irq_type)
 
 	mtk_drm_trace_begin("oplus_ofp_pressed_icon_status_update");
 	if (irq_type == OPLUS_OFP_FRAME_DONE) {
-		if (((last_hbm_enable & 0x2) == 0) && ((p_oplus_ofp_params->hbm_enable & 0x2) > 0)) {
+		icon_en = mtk_crtc_is_fod_overlay_active();
+		if (icon_en && READ_ONCE(g_fod_scanout_state) == 0)
+			WRITE_ONCE(g_fod_scanout_state, 1);
+		if (icon_en &&
+		    p_oplus_ofp_params->pressed_icon_status != OPLUS_OFP_PRESSED_ICON_ON &&
+		    p_oplus_ofp_params->pressed_icon_status != OPLUS_OFP_PRESSED_ICON_ON_FRAME_DONE) {
 			/* pressed icon has been flush to DDIC ram */
 			p_oplus_ofp_params->pressed_icon_status = OPLUS_OFP_PRESSED_ICON_ON_FRAME_DONE;
 			OFP_INFO("pressed icon status: OPLUS_OFP_PRESSED_ICON_ON_FRAME_DONE\n");
-		} else if (((last_hbm_enable & 0x2) > 0) && ((p_oplus_ofp_params->hbm_enable & 0x2) == 0)) {
+		} else if (!icon_en &&
+			   p_oplus_ofp_params->pressed_icon_status != OPLUS_OFP_PRESSED_ICON_OFF &&
+			   p_oplus_ofp_params->pressed_icon_status != OPLUS_OFP_PRESSED_ICON_OFF_FRAME_DONE) {
 			/* pressed icon has not been flush to DDIC ram */
 			p_oplus_ofp_params->pressed_icon_status = OPLUS_OFP_PRESSED_ICON_OFF_FRAME_DONE;
 			OFP_INFO("pressed icon status: OPLUS_OFP_PRESSED_ICON_OFF_FRAME_DONE\n");
 		}
-		last_hbm_enable = p_oplus_ofp_params->hbm_enable;
 	} else if (irq_type == OPLUS_OFP_TE_RDY) {
+		if (READ_ONCE(g_fod_scanout_state) == 1) {
+			WRITE_ONCE(g_fod_scanout_state, 2);
+			wake_up(&g_fod_icon_wq);
+		}
 		if (p_oplus_ofp_params->pressed_icon_status == OPLUS_OFP_PRESSED_ICON_ON_FRAME_DONE) {
 			/* pressed icon has been displayed in panel */
 			p_oplus_ofp_params->pressed_icon_status = OPLUS_OFP_PRESSED_ICON_ON;
@@ -753,6 +847,7 @@ int oplus_ofp_notify_uiready(void *mtk_drm_crtc)
 	ktime_t delta_time = 0;
 	unsigned int refresh_rate = 0;
 	unsigned int delay_ms = 0;
+	bool icon_en;
 	struct mtk_drm_crtc *mtk_crtc = mtk_drm_crtc;
 	struct oplus_ofp_params *p_oplus_ofp_params = oplus_ofp_get_params();
 
@@ -761,6 +856,8 @@ int oplus_ofp_notify_uiready(void *mtk_drm_crtc)
 		return -EINVAL;
 	}
 
+	icon_en = mtk_crtc_is_fod_overlay_active();
+
 	if (p_oplus_ofp_params->aod_unlocking == true) {
 		if (last_hbm_state == false && (oplus_ofp_get_hbm_state() == true)) {
 			/* hbm cmd is sent to ddic */
@@ -768,20 +865,20 @@ int oplus_ofp_notify_uiready(void *mtk_drm_crtc)
 			OFP_INFO("hbm_cmd_timestamp:%lu\n", ktime_to_ms(hbm_cmd_timestamp));
 		}
 
-		if ((p_oplus_ofp_params->fp_press == true) && (p_oplus_ofp_params->hbm_enable & 0x2) > 0
+		if ((p_oplus_ofp_params->fp_press == true) && icon_en
 			&& (oplus_ofp_get_hbm_state() == true) && (p_oplus_ofp_params->pressed_icon_status == OPLUS_OFP_PRESSED_ICON_ON)) {
 			/* pressed icon has been displayed in panel but hbm may not take effect */
 			p_oplus_ofp_params->notifier_chain_value = 1;
-		} else if (p_oplus_ofp_params->fp_press == false && (p_oplus_ofp_params->hbm_enable & 0x2) == 0) {
+		} else if (p_oplus_ofp_params->fp_press == false && !icon_en) {
 			/*  finger is not pressed down */
 			p_oplus_ofp_params->notifier_chain_value = 0;
 		}
 	} else {
-		if ((p_oplus_ofp_params->fp_press == true) && (p_oplus_ofp_params->hbm_enable & 0x2) > 0
+		if ((p_oplus_ofp_params->fp_press == true) && icon_en
 			&& (oplus_ofp_get_hbm_state() == true) && (p_oplus_ofp_params->pressed_icon_status == OPLUS_OFP_PRESSED_ICON_ON)) {
 			/* pressed icon has been displayed in panel and hbm is always in effect */
 			p_oplus_ofp_params->notifier_chain_value = 1;
-		} else if (p_oplus_ofp_params->fp_press == false && (p_oplus_ofp_params->hbm_enable & 0x2) == 0
+		} else if (p_oplus_ofp_params->fp_press == false && !icon_en
 					&& p_oplus_ofp_params->pressed_icon_status == OPLUS_OFP_PRESSED_ICON_OFF) {
 			/* hbm is on but pressed icon has not been displayed */
 			p_oplus_ofp_params->notifier_chain_value = 0;
@@ -871,6 +968,14 @@ bool oplus_ofp_backlight_filter(int bl_level)
 		delay = VSYNC_PERIOD_60HZ * 2;
 
 	mtk_drm_trace_begin("oplus_ofp_backlight_filter");
+
+	if (bl_level == 0 && !oplus_ofp_get_aod_state()) {
+		p_oplus_ofp_params->fp_press = false;
+		g_fp_press_deadline = 0;
+		cancel_delayed_work(&g_fp_press_timeout_work);
+		mtk_crtc_clear_fod_overlay_state();
+		p_oplus_ofp_params->pressed_icon_status = OPLUS_OFP_PRESSED_ICON_OFF;
+	}
 
 	if (oplus_ofp_get_hbm_state()) {
 		if (bl_level == 0) {
@@ -1449,32 +1554,109 @@ ssize_t oplus_ofp_get_fp_type_attr(struct kobject *obj,
 }
 
 /* fod part */
+static void oplus_ofp_release_fp_press_locked(struct drm_crtc *crtc,
+					      struct mtk_drm_crtc *mtk_crtc,
+					      struct oplus_ofp_params *p_oplus_ofp_params)
+{
+	p_oplus_ofp_params->fp_press = false;
+	g_fp_press_deadline = 0;
+	cancel_delayed_work(&g_fp_press_timeout_work);
+	OFP_INFO("receive uiready 0\n");
+	mtk_drm_trace_c("%d|oplus_ofp_fp_press|0", g_commit_pid);
+	if (mtk_crtc->enabled) {
+		oplus_ofp_set_panel_hbm(crtc, false);
+		mtk_crtc_set_fod_overlay(crtc, false, 0, NULL);
+	} else {
+		mtk_crtc_clear_fod_overlay_state();
+		p_oplus_ofp_params->pressed_icon_status = OPLUS_OFP_PRESSED_ICON_OFF;
+		if (oplus_ofp_get_hbm_state())
+			oplus_ofp_set_hbm_state(false);
+	}
+}
+
+static void oplus_ofp_fp_press_timeout_work_fn(struct work_struct *work)
+{
+	struct oplus_ofp_params *p_oplus_ofp_params = oplus_ofp_get_params();
+	struct drm_device *ddev = get_drm_device();
+	struct drm_crtc *crtc = NULL;
+	struct mtk_drm_crtc *mtk_crtc = NULL;
+
+	if (!p_oplus_ofp_params || !ddev)
+		return;
+
+	crtc = list_first_entry_or_null(&ddev->mode_config.crtc_list,
+					typeof(*crtc), head);
+	if (!crtc)
+		return;
+
+	mtk_crtc = to_mtk_crtc(crtc);
+	mutex_lock(&mtk_crtc->lock);
+	if (!p_oplus_ofp_params->fp_press || !g_fp_press_deadline ||
+	    ktime_before(ktime_get(), g_fp_press_deadline)) {
+		mutex_unlock(&mtk_crtc->lock);
+		return;
+	}
+
+	OFP_INFO("fp press timeout (%dms), forcing release\n",
+		 OFP_FP_PRESS_TIMEOUT_MS);
+	mtk_drm_idlemgr_kick(__func__, crtc, 0);
+	oplus_ofp_release_fp_press_locked(crtc, mtk_crtc, p_oplus_ofp_params);
+	mutex_unlock(&mtk_crtc->lock);
+}
+
 /* notify fp press for hidl */
 int oplus_ofp_notify_fp_press(void *buf)
 {
 	unsigned int *fp_press = buf;
 	struct oplus_ofp_params *p_oplus_ofp_params = oplus_ofp_get_params();
+	struct drm_device *ddev = get_drm_device();
+	struct drm_crtc *crtc = NULL;
+	struct mtk_drm_crtc *mtk_crtc = NULL;
+	bool press;
 
 	if (!p_oplus_ofp_params || !fp_press) {
 		OFP_ERR("Invalid params\n");
 		return -EINVAL;
 	}
 
-	if ((*fp_press) == 1) {
-		/* finger is pressed down and pressed icon layer is ready */
+	press = ((*fp_press) == 1);
+	if (!oplus_ofp_is_support() || oplus_ofp_video_mode_aod_fod_is_enabled()) {
+		p_oplus_ofp_params->fp_press = press;
+		OFP_INFO("receive uiready %d\n", p_oplus_ofp_params->fp_press);
+		mtk_drm_trace_c("%d|oplus_ofp_fp_press|%d", g_commit_pid, p_oplus_ofp_params->fp_press);
+		return 0;
+	}
+
+	if (ddev)
+		crtc = list_first_entry_or_null(&ddev->mode_config.crtc_list,
+						typeof(*crtc), head);
+	if (!crtc)
+		return 0;
+
+	mtk_crtc = to_mtk_crtc(crtc);
+	mutex_lock(&mtk_crtc->lock);
+	mtk_drm_idlemgr_kick(__func__, crtc, 0);
+
+	if (press) {
+		if (!mtk_crtc->enabled ||
+		    (oplus_display_brightness == 0 && !oplus_ofp_get_aod_state())) {
+			OFP_INFO("skip fp press: en=%d bl=%u aod=%d\n",
+				 mtk_crtc->enabled, oplus_display_brightness,
+				 oplus_ofp_get_aod_state());
+			mutex_unlock(&mtk_crtc->lock);
+			return 0;
+		}
 		p_oplus_ofp_params->fp_press = true;
+		g_fp_press_deadline = ktime_add_ms(ktime_get(), OFP_FP_PRESS_TIMEOUT_MS);
+		mod_delayed_work(system_wq, &g_fp_press_timeout_work,
+				 msecs_to_jiffies(OFP_FP_PRESS_TIMEOUT_MS));
+		OFP_INFO("receive uiready 1\n");
+		mtk_drm_trace_c("%d|oplus_ofp_fp_press|1", g_commit_pid);
+		oplus_ofp_set_panel_hbm(crtc, true);
 	} else {
-		p_oplus_ofp_params->fp_press = false;
+		oplus_ofp_release_fp_press_locked(crtc, mtk_crtc, p_oplus_ofp_params);
 	}
-	OFP_INFO("receive uiready %d\n", p_oplus_ofp_params->fp_press);
-	mtk_drm_trace_c("%d|oplus_ofp_fp_press|%d", g_commit_pid, p_oplus_ofp_params->fp_press);
-
-
-	if (oplus_ofp_is_support() && p_oplus_ofp_params->fp_press && !oplus_ofp_video_mode_aod_fod_is_enabled()) {
-		/* send aod off cmd in doze mode to speed up fingerprint unlocking */
-		OFP_DEBUG("fp press is true\n");
-		oplus_ofp_aod_off_set();
-	}
+	mutex_unlock(&mtk_crtc->lock);
 
 	return 0;
 }

@@ -1197,25 +1197,14 @@ struct ba brightness_alpha_lut[] = {
 
 struct ba brightness_alpha_lut_BOE[] = {
 	{0, 0xFF},
-	{12, 0xEE},
-	{20, 0xE8},
-	{35, 0xE5},
-	{65, 0xDA},
-	{100, 0xD8},
-	{150, 0xCD},
-	{210, 0xC5},
-	{320, 0xB9},
-	{450, 0xA9},
-	{630, 0xA0},
-	{870, 0x94},
-	{1150, 0x86},
-	{1500, 0x7B},
-	{1850, 0x6B},
-	{2250, 0x66},
-	{2650, 0x55},
-	{3050, 0x47},
-	{3400, 0x39},
-	{3515, 0x24},
+	{4, 0xF3},
+	{86, 0xEF},
+	{266, 0xE9},
+	{959, 0xCB},
+	{1494, 0xA8},
+	{2705, 0x6B},
+	{3601, 0x39},
+	{4095, 0x1D},
 };
 
 struct ba brightness_alpha_lut_index[] = {
@@ -1244,15 +1233,12 @@ struct ba brightness_alpha_lut_index[] = {
 static int interpolate(int x, int xa, int xb, int ya, int yb)
 {
 	int bf, factor, plus;
-	int sub = 0;
 
 	bf = 2 * (yb - ya) * (x - xa) / (xb - xa);
 	factor = bf / 2;
 	plus = bf % 2;
-	if ((xa - xb) && (yb - ya))
-		sub = 2 * (x - xa) * (x - xb) / (yb - ya) / (xa - xb);
 
-	return ya + factor + plus + sub;
+	return ya + factor + plus;
 }
 
 int bl_to_alpha(int brightness)
@@ -1279,7 +1265,8 @@ int bl_to_alpha(int brightness)
 		return 0;
 	}
 
-/*	if(!strcmp(mtk_crtc->panel_ext->params->manufacture, "boe_nt37800_2048")) {
+	if (!strcmp(mtk_crtc->panel_ext->params->manufacture, "boe") ||
+	    !strcmp(mtk_crtc->panel_ext->params->manufacture, "TM")) {
 		level = ARRAY_SIZE(brightness_alpha_lut_BOE);
 		for (i = 0; i < ARRAY_SIZE(brightness_alpha_lut_BOE); i++) {
 			if (brightness_alpha_lut_BOE[i].brightness >= brightness)
@@ -1296,8 +1283,7 @@ int bl_to_alpha(int brightness)
 				brightness_alpha_lut_BOE[i].brightness,
 				brightness_alpha_lut_BOE[i-1].alpha,
 				brightness_alpha_lut_BOE[i].alpha);
-	}
-	else {*/
+	} else {
 		level = ARRAY_SIZE(brightness_alpha_lut);
 		for (i = 0; i < ARRAY_SIZE(brightness_alpha_lut); i++) {
 			if (brightness_alpha_lut[i].brightness >= brightness)
@@ -1314,7 +1300,7 @@ int bl_to_alpha(int brightness)
 				brightness_alpha_lut[i].brightness,
 				brightness_alpha_lut[i-1].alpha,
 				brightness_alpha_lut[i].alpha);
-//	}
+	}
 
 	return alpha;
 }
@@ -1366,6 +1352,41 @@ int oplus_get_panel_brightness_to_alpha(void)
 	return brightness_to_alpha(oplus_display_brightness);
 }
 EXPORT_SYMBOL(oplus_get_panel_brightness_to_alpha);
+
+static int fod_dim_alpha_override;
+
+static ssize_t oplus_display_get_fod_dim_alpha(struct kobject *obj,
+					       struct kobj_attribute *attr, char *buf)
+{
+	return sprintf(buf, "0x%x (lut=0x%x bl=%u)\n",
+		       fod_dim_alpha_override,
+		       oplus_display_brightness <= 3 ? 0xFF :
+			       clamp_t(int, bl_to_alpha(oplus_display_brightness), 0, 0xFF),
+		       oplus_display_brightness);
+}
+
+static ssize_t oplus_display_set_fod_dim_alpha(struct kobject *obj,
+					       struct kobj_attribute *attr,
+					       const char *buf, size_t count)
+{
+	int val = 0;
+
+	if (kstrtoint(buf, 0, &val) == 0)
+		fod_dim_alpha_override = clamp_t(int, val, 0, 0xFF);
+	return count;
+}
+
+int oplus_get_fod_dim_alpha(void)
+{
+	if (fod_dim_alpha_override > 0)
+		return fod_dim_alpha_override;
+
+	if (oplus_display_brightness <= 3)
+		return 0xFF;
+
+	return clamp_t(int, bl_to_alpha(oplus_display_brightness), 0, 0xFF);
+}
+EXPORT_SYMBOL(oplus_get_fod_dim_alpha);
 
 static ssize_t oplus_display_get_dim_alpha(struct kobject *obj,
                                 struct kobj_attribute *attr, char *buf)
@@ -1774,6 +1795,7 @@ static OPLUS_ATTR(max_brightness, S_IRUGO|S_IWUSR, oplus_display_get_maxbrightne
 static OPLUS_ATTR(seed, S_IRUGO|S_IWUSR, oplus_display_get_seed, oplus_display_set_seed);
 static OPLUS_ATTR(panel_pwr, S_IRUGO|S_IWUSR, oplus_display_get_panel_pwr, oplus_display_set_panel_pwr);
 static OPLUS_ATTR(dim_alpha, S_IRUGO|S_IWUSR, oplus_display_get_dim_alpha, oplus_display_set_dim_alpha);
+static OPLUS_ATTR(fod_dim_alpha, S_IRUGO|S_IWUSR, oplus_display_get_fod_dim_alpha, oplus_display_set_fod_dim_alpha);
 //static OPLUS_ATTR(dimlayer_bl_en, S_IRUGO|S_IWUSR, oplus_display_get_dc_enable, oplus_display_set_dc_enable);
 //static OPLUS_ATTR(dim_dc_alpha, S_IRUGO|S_IWUSR, oplus_display_get_dim_dc_alpha, oplus_display_set_dim_dc_alpha);
 static OPLUS_ATTR(panel_serial_number, S_IRUGO|S_IWUSR, oplus_get_panel_serial_number, panel_serial_store);
@@ -1832,6 +1854,7 @@ static struct attribute *oplus_display_attrs[] = {
 	&oplus_attr_seed.attr,
 	&oplus_attr_panel_pwr.attr,
 	&oplus_attr_dim_alpha.attr,
+	&oplus_attr_fod_dim_alpha.attr,
 	//&oplus_attr_dimlayer_bl_en.attr,
 	//&oplus_attr_dim_dc_alpha.attr,
 	&oplus_attr_panel_serial_number.attr,

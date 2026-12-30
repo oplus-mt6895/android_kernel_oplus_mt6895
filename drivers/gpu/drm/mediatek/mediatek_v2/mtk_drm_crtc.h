@@ -1204,6 +1204,12 @@ int mtk_drm_paper_mode_ioctl(struct drm_device *dev, void *data, struct drm_file
 int mtk_drm_paper_mode_en(struct drm_crtc *crtc, int en, int strength);
 int mtk_crtc_show_paper_texture(struct drm_crtc *crtc, bool enable, struct cmdq_pkt *crtc_cmdq_handle);
 int mtk_crtc_restore_paper_texture(struct drm_crtc *crtc, bool enable, struct cmdq_pkt *crtc_cmdq_handle);
+int mtk_crtc_set_fod_overlay(struct drm_crtc *crtc, bool enable,
+	unsigned int dim_alpha, struct cmdq_pkt *crtc_cmdq_handle);
+void mtk_crtc_restore_fod_overlay_layers(struct drm_crtc *crtc,
+	struct cmdq_pkt *crtc_cmdq_handle);
+bool mtk_crtc_is_fod_overlay_active(void);
+void mtk_crtc_clear_fod_overlay_state(void);
 
 #ifdef OPLUS_FEATURE_DISPLAY_APOLLO
 int mtk_drm_setbacklight_without_lock(struct drm_crtc *crtc, unsigned int level);
