@@ -1197,14 +1197,14 @@ struct ba brightness_alpha_lut[] = {
 
 struct ba brightness_alpha_lut_BOE[] = {
 	{0, 0xFF},
-	{4, 0xF3},
-	{86, 0xEF},
+	{4, 0xF2},
+	{86, 0xEE},
 	{266, 0xE9},
-	{959, 0xCB},
-	{1494, 0xA8},
-	{2705, 0x6B},
-	{3601, 0x39},
-	{4095, 0x1D},
+	{959, 0xC9},
+	{1494, 0xA6},
+	{2705, 0x68},
+	{3601, 0x34},
+	{4095, 0x17},
 };
 
 struct ba brightness_alpha_lut_index[] = {
