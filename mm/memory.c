@@ -4659,6 +4659,16 @@ vm_fault_t do_swap_page(struct vm_fault *vmf)
 		goto out;
 	}
 
+	/*
+	 * Bail out of speculative faults before get_swap_device() takes
+	 * rcu_read_lock(), since swap-in allocates and may sleep in
+	 * __lock_page_or_retry().
+	 */
+	if (vmf->flags & FAULT_FLAG_SPECULATIVE) {
+		ret = VM_FAULT_RETRY;
+		goto out;
+	}
+
 	/* Prevent swapoff from happening to us. */
 	si = get_swap_device(entry);
 	if (unlikely(!si))
