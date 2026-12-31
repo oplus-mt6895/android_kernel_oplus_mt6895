@@ -37,7 +37,8 @@ void __init set_policy(u32 policy)
 	/* MKP default policies (0 ~ 15) */
 	policy_ctrl[MKP_POLICY_MKP] = policy & BIT(MKP_POLICY_MKP);			/* Policy ID for MKP itself */
 	policy_ctrl[MKP_POLICY_DRV] = policy & BIT(MKP_POLICY_DRV);			/* Policy ID for kernel drivers */
-	policy_ctrl[MKP_POLICY_SELINUX_STATE] = policy & BIT(MKP_POLICY_SELINUX_STATE);	/* Policy ID for selinux_state */
+	/* Runtime policy updates trip false mismatches without panic_on */
+	policy_ctrl[MKP_POLICY_SELINUX_STATE] = 0;
 	policy_ctrl[MKP_POLICY_SELINUX_AVC] = policy & BIT(MKP_POLICY_SELINUX_AVC);	/* Policy ID for selinux avc */
 	policy_ctrl[MKP_POLICY_TASK_CRED] = policy & BIT(MKP_POLICY_TASK_CRED);		/* Policy ID for task credential */
 	policy_ctrl[MKP_POLICY_KERNEL_CODE] = policy & BIT(MKP_POLICY_KERNEL_CODE);	/* Policy ID for kernel text */

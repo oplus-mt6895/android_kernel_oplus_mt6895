@@ -610,7 +610,8 @@ static void probe_android_vh_check_mmap_file(void *ignore,
 	static DEFINE_RATELIMIT_STATE(rs_mmap, 1*HZ, 10);
 
 	check_cred(&rs_mmap);
-	check_selinux_state(&rs_mmap);
+	if (policy_ctrl[MKP_POLICY_SELINUX_STATE])
+		check_selinux_state(&rs_mmap);
 }
 
 static void probe_android_vh_check_file_open(void *ignore, const struct file *file)
@@ -618,7 +619,8 @@ static void probe_android_vh_check_file_open(void *ignore, const struct file *fi
 	static DEFINE_RATELIMIT_STATE(rs_open, 1*HZ, 10);
 
 	check_cred(&rs_open);
-	check_selinux_state(&rs_open);
+	if (policy_ctrl[MKP_POLICY_SELINUX_STATE])
+		check_selinux_state(&rs_open);
 }
 
 static void probe_android_vh_check_bpf_syscall(void *ignore,
@@ -627,7 +629,8 @@ static void probe_android_vh_check_bpf_syscall(void *ignore,
 	static DEFINE_RATELIMIT_STATE(rs_bpf, 1*HZ, 10);
 
 	check_cred(&rs_bpf);
-	check_selinux_state(&rs_bpf);
+	if (policy_ctrl[MKP_POLICY_SELINUX_STATE])
+		check_selinux_state(&rs_bpf);
 }
 
 static int __init protect_mkp_self(void)
@@ -885,7 +888,8 @@ int __init mkp_demo_init(void)
 		}
 	}
 
-	if (policy_ctrl[MKP_POLICY_SELINUX_STATE] != 0) {
+	if (policy_ctrl[MKP_POLICY_SELINUX_STATE] != 0 ||
+		policy_ctrl[MKP_POLICY_SELINUX_AVC] != 0) {
 		// register selinux_state
 		ret = register_trace_android_vh_selinux_is_initialized(
 				probe_android_vh_selinux_is_initialized, NULL);
