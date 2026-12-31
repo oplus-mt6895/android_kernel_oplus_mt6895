@@ -27,6 +27,9 @@ struct usb_policy {
 static struct icc_path *usb_icc_path;
 unsigned int peak_bw;
 struct device *gdev;
+static bool audio_boost_enable;
+module_param(audio_boost_enable, bool, 0644);
+MODULE_PARM_DESC(audio_boost_enable, "Enable CPU freq/latency boost for USB audio");
 
 #if IS_ENABLED(CONFIG_USB_STORAGE)
 static int freq_hold(struct act_arg_obj *arg)
@@ -225,6 +228,9 @@ int audio_freq_hold(void)
 	struct cpufreq_policy *policy;
 	int cpu, ret;
 
+	if (!audio_boost_enable)
+		return 0;
+
 	USB_BOOST_NOTICE("\n");
 
 	if (list_empty(&usb_policy_list)) {
@@ -318,6 +324,9 @@ int audio_freq_release(void)
 int audio_core_hold(void)
 {
 	struct device_node *np = gdev->of_node;
+
+	if (!audio_boost_enable)
+		return 0;
 
 	/*Disable MCDI to save around 100us
 	 *"Power ON CPU -> CPU context restore"
