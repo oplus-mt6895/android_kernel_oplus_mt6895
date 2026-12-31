@@ -41,8 +41,11 @@ void mml_buf_get(struct mml_file_buf *buf, void **dmabufs, u32 cnt, const char *
 {
 	u32 i;
 
+	if (unlikely(!dmabufs || cnt > MML_MAX_PLANES))
+		return;
+
 	for (i = 0; i < cnt; i++) {
-		if (!dmabufs[i])
+		if (IS_ERR_OR_NULL(dmabufs[i]))
 			continue;
 
 		get_dma_buf(dmabufs[i]);
@@ -93,6 +96,11 @@ int mml_buf_iova_get(struct device *dev, struct mml_file_buf *buf)
 	u8 i;
 	int ret;
 
+	if (!buf->cnt) {
+		mml_err("%s empty buffer count dev %p", __func__, dev);
+		return -EINVAL;
+	}
+
 	for (i = 0; i < buf->cnt; i++) {
 		if (!buf->dma[i].dmabuf) {
 			/* no fd/dmabuf but need this plane,
@@ -100,6 +108,10 @@ int mml_buf_iova_get(struct device *dev, struct mml_file_buf *buf)
 			 */
 			if (i)
 				buf->dma[i].iova = buf->dma[i-1].iova;
+			else {
+				mml_err("%s missing plane 0 dmabuf dev %p", __func__, dev);
+				return -EINVAL;
+			}
 			continue;
 		}
 		ret = dmabuf_to_iova(dev, &buf->dma[i]);

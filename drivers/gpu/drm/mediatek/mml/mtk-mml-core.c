@@ -1475,18 +1475,22 @@ static void core_config_pipe1_work(struct work_struct *work)
 	core_config_pipe(task, 1);
 }
 
-static void core_buffer_map(struct mml_task *task)
+static s32 core_buffer_map(struct mml_task *task)
 {
 	const struct mml_topology_path *path = task->config->path[0];
 	struct mml_comp *comp;
 	u32 i;
+	s32 ret = 0;
 
 	mml_trace_begin("%s", __func__);
 	for (i = 0; i < path->node_cnt; i++) {
 		comp = path->nodes[i].comp;
-		call_cfg_op(comp, buf_map, task, &path->nodes[i]);
+		ret = call_cfg_op(comp, buf_map, task, &path->nodes[i]);
+		if (ret < 0)
+			break;
 	}
 	mml_trace_end();
+	return ret;
 }
 
 static void core_config_task(struct mml_task *task)
@@ -1517,7 +1521,20 @@ static void core_config_task(struct mml_task *task)
 	}
 
 	/* before pipe1 start, make sure iova map from device by pipe0 */
-	core_buffer_map(task);
+	err = core_buffer_map(task);
+	if (err < 0) {
+		mml_err("%s buffer map fail %d", __func__, err);
+		task->err = true;
+		if (cfg->task_ops->frame_err) {
+			cfg->task_ops->frame_err(task);
+			cfg->task_ops->submit_done(task);
+		} else if (cfg->task_ops->frame_done) {
+			kref_get(&task->ref);
+			cfg->task_ops->submit_done(task);
+			cfg->task_ops->frame_done(task);
+		}
+		goto done;
+	}
 
 	/* create dual work_thread[1] */
 	if (cfg->dual)

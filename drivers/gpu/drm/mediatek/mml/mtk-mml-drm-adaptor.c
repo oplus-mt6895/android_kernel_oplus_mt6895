@@ -445,6 +445,12 @@ static s32 frame_buf_to_task_buf(struct mml_file_buf *fbuf,
 	u8 i;
 	s32 ret = 0;
 
+	if (user_buf->cnt > MML_MAX_PLANES) {
+		mml_err("[drm]%s invalid plane cnt %u for %s",
+			__func__, user_buf->cnt, name);
+		return -EINVAL;
+	}
+
 	if (user_buf->use_dma)
 		mml_buf_get(fbuf, user_buf->dmabuf, user_buf->cnt, name);
 	else
@@ -966,6 +972,7 @@ err_buf_exit:
 	mml_trace_end();
 	mml_log("%s fail result %d task %p", __func__, result, task);
 	if (task) {
+		task_buf_put(task);
 		mutex_lock(&ctx->config_mutex);
 		list_del_init(&task->entry);
 		cfg->await_task_cnt--;

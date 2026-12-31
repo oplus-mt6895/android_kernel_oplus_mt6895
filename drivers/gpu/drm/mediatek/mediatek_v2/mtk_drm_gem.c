@@ -770,6 +770,27 @@ int mtk_drm_ioctl_mml_gem_submit(struct drm_device *dev, void *data,
 	}
 
 	memcpy(submit_kernel, submit_user, sizeof(struct mml_submit));
+	/* Never trust raw dma_buf pointers or use_dma flags from userspace */
+	submit_kernel->buffer.src.use_dma = false;
+	memset(submit_kernel->buffer.src.dmabuf, 0,
+	       sizeof(submit_kernel->buffer.src.dmabuf));
+	for (i = 0; i < MML_MAX_OUTPUTS; i++) {
+		submit_kernel->buffer.dest[i].use_dma = false;
+		memset(submit_kernel->buffer.dest[i].dmabuf, 0,
+		       sizeof(submit_kernel->buffer.dest[i].dmabuf));
+	}
+	if (submit_kernel->info.dest_cnt > MML_MAX_OUTPUTS ||
+	    submit_kernel->buffer.dest_cnt > MML_MAX_OUTPUTS ||
+	    submit_kernel->buffer.src.cnt > MML_MAX_PLANES) {
+		ret = -EINVAL;
+		goto err_handle_create;
+	}
+	for (i = 0; i < submit_kernel->buffer.dest_cnt; i++) {
+		if (submit_kernel->buffer.dest[i].cnt > MML_MAX_PLANES) {
+			ret = -EINVAL;
+			goto err_handle_create;
+		}
+	}
 	submit_kernel->job = kzalloc(sizeof(struct mml_job), GFP_KERNEL);
 	if (!submit_kernel->job) {
 		ret = -EFAULT;
@@ -831,9 +852,12 @@ int mtk_drm_ioctl_mml_gem_submit(struct drm_device *dev, void *data,
 	}
 
 	if (submit_user->job) {
-		ret = copy_to_user(submit_user->job, submit_kernel->job, sizeof(struct mml_job));
-		if (ret)
+		if (copy_to_user(submit_user->job, submit_kernel->job,
+				 sizeof(struct mml_job))) {
 			DDPMSG("[%s][%d][%d] copy_to_user fail\n", __func__, __LINE__, ret);
+			if (!ret)
+				ret = -EFAULT;
+		}
 	}
 
 err_handle_create:
