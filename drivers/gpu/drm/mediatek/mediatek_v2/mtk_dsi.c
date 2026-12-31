@@ -4430,7 +4430,7 @@ int mtk_dsi_esd_cmp(struct mtk_ddp_comp *comp, void *handle, void *ptr)
 /*		if (lcm_esd_tb->mask_list[0])
 			chk_val = chk_val & lcm_esd_tb->mask_list[0];
 */
-		DDPPR_ERR("[DSI] ESD:read(0x%x), expect(0x%x)\n",chk_val, lcm_esd_tb->para_list[0]);
+		DDPDBG("[DSI] ESD:read(0x%x), expect(0x%x)\n", chk_val, lcm_esd_tb->para_list[0]);
 /*#ifdef OPLUS_BUG_STABILITY*/
 		if (dsi->ext->params->esd_check_multi) {
 			if (chk_val == lcm_esd_tb->para_list[0] || chk_val == lcm_esd_tb->mask_list[0]) {
@@ -7946,7 +7946,7 @@ unsigned int mtk_dsi_set_mmclk_by_datarate_V1(struct mtk_dsi *dsi,
 			pixclk /= 2;
 	}
 
-	DDPMSG("%s, data_rate =%d, mmclk=%u pixclk_min=%d, dual=%u\n", __func__,
+	DDPDBG("%s, data_rate =%d, mmclk=%u pixclk_min=%d, dual=%u\n", __func__,
 			data_rate, pixclk, pixclk_min, mtk_crtc->is_dual_pipe);
 	if (en != SET_MMCLK_TYPE_ONLY_CALCULATE)
 		mtk_drm_set_mmclk_by_pixclk(&mtk_crtc->base, pixclk, __func__);
