@@ -1038,6 +1038,10 @@ static int usb_audio_probe(struct usb_interface *intf,
 	chip->intf[chip->num_interfaces] = intf;
 	chip->num_interfaces++;
 	usb_set_intfdata(intf, chip);
+	if (chip->quirk_type != QUIRK_SETUP_DISABLE_AUTOSUSPEND) {
+		pm_runtime_set_autosuspend_delay(&dev->dev, 5000);
+		usb_enable_autosuspend(dev);
+	}
 	atomic_dec(&chip->active);
 	mutex_unlock(&register_mutex);
 	return 0;
