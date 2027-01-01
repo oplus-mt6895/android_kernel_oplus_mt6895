@@ -348,7 +348,7 @@ static void mtk_dmdp_aal_prepare(struct mtk_ddp_comp *comp)
 
 static void mtk_dmdp_aal_unprepare(struct mtk_ddp_comp *comp)
 {
-	pr_notice("%s\n", __func__);
+	pr_debug("%s\n", __func__);
 	mtk_dmdp_aal_backup(comp);
 	mtk_ddp_comp_clk_unprepare(comp);
 }

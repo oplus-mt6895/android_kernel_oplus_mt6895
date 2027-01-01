@@ -8208,7 +8208,7 @@ unsigned int mtk_dsi_set_mmclk_by_datarate_V2(struct mtk_dsi *dsi,
 			pixclk = pixclk * image_time / line_time;
 		}
 
-		DDPMSG("%s, data_rate=%d, mmclk=%u dual=%u\n", __func__,
+		DDPDBG("%s, data_rate=%d, mmclk=%u dual=%u\n", __func__,
 				data_rate, pixclk,  mtk_crtc->is_dual_pipe);
 		if (panel_is_aries() || panel_is_bluey()) {
 			if (en != SET_MMCLK_TYPE_ONLY_CALCULATE)
