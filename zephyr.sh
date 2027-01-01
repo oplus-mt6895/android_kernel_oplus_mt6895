@@ -61,6 +61,15 @@ done
 echo
 echo "[+] Updating modules"
 
+OBJCOPY=""
+if [ -x "$PROJECT_ROOT/prebuilts-master/clang/host/linux-x86/clang-r416183b/bin/llvm-objcopy" ]; then
+    OBJCOPY="$PROJECT_ROOT/prebuilts-master/clang/host/linux-x86/clang-r416183b/bin/llvm-objcopy"
+elif command -v llvm-objcopy >/dev/null 2>&1; then
+    OBJCOPY="$(command -v llvm-objcopy)"
+else
+    echo "[!] llvm-objcopy not found; copying modules unstripped"
+fi
+
 find "$DIST_DIR" -type f -name "*.ko" | while read -r SRC_KO; do
     MOD_NAME="$(basename "$SRC_KO")"
 
@@ -68,7 +77,12 @@ find "$DIST_DIR" -type f -name "*.ko" | while read -r SRC_KO; do
 
     while read -r DEST_KO; do
         [ -z "$DEST_KO" ] && continue
-        cp -fv "$SRC_KO" "$DEST_KO"
+        if [ -n "$OBJCOPY" ]; then
+            "$OBJCOPY" --strip-debug "$SRC_KO" "$DEST_KO"
+            echo "stripped '$SRC_KO' -> '$DEST_KO'"
+        else
+            cp -fv "$SRC_KO" "$DEST_KO"
+        fi
         FOUND=1
     done < <(find "$KERNEL_DIR/modules" -type f -name "$MOD_NAME")
 
